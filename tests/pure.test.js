@@ -12,6 +12,7 @@ const path = require('node:path');
 const { trimChars, truncateString, singleChar, formatDuration, trackLabel, formatImageURL } =
   require(path.join(__dirname, '..', 'dist', 'yandexMusic.js'));
 const { clientIdFor } = require(path.join(__dirname, '..', 'dist', 'rpc.js'));
+const { DISCORD_CLIENT_IDS } = require(path.join(__dirname, '..', 'dist', 'config.js'));
 
 // ── trimChars (порт TrimString из WinYandexMusicRPC) ────────────────────
 test('trimChars: строка короче лимита не меняется', () => {
@@ -86,15 +87,15 @@ test('formatImageURL: плейсхолдер %% заменяется на 400x40
   assert.equal(result.includes('%'), false);
 });
 
-// ── clientIdFor (выбор Discord Application ID по языку активности + типу) ──
-test('clientIdFor: английский язык не зависит от типа активности', () => {
-  assert.equal(clientIdFor('en', 0), clientIdFor('en', 2));
+// ── clientIdFor (выбор Discord Application ID по языку) ──
+test('clientIdFor: английский язык даёт отдельное приложение', () => {
+  assert.equal(clientIdFor('en'), DISCORD_CLIENT_IDS.EN);
 });
 
-test('clientIdFor: русский PLAYING(0) и LISTENING(2) — разные приложения', () => {
-  assert.notEqual(clientIdFor('ru', 0), clientIdFor('ru', 2));
+test('clientIdFor: русский язык использует приложение без склонения', () => {
+  assert.equal(clientIdFor('ru'), DISCORD_CLIENT_IDS.RU_DECLINED);
 });
 
 test('clientIdFor: русский и английский языки дают разные ID', () => {
-  assert.notEqual(clientIdFor('ru', 2), clientIdFor('en', 2));
+  assert.notEqual(clientIdFor('ru'), clientIdFor('en'));
 });

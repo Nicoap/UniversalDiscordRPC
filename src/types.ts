@@ -85,16 +85,10 @@ export interface AppSettings {
   autoEnabled: boolean;
   manualEnabled: boolean;
 
-  // Language: язык ИНТЕРФЕЙСА приложения (подписи кнопок/лейблов, трей). Язык АКТИВНОСТИ
-  // Discord для Авто-режима — отдельное поле activityLanguage ниже, они БОЛЬШЕ не связаны.
+  // Язык интерфейса: подписи в окне, трее и в присутствии Discord
   language: 'en' | 'ru';
 
   // ── Yandex Music ──
-  // На каком языке должна быть АКТИВНОСТЬ в Discord для Авто-режима (Яндекс Музыка):
-  // выбирает Discord Application (clientId) и подписи кнопок/текста паузы в присутствии.
-  // Не влияет на язык интерфейса приложения (см. language выше).
-  activityLanguage: 'en' | 'ru';
-  autoActivityType: ActivityType;       // PLAYING или LISTENING
   autoSessionId: string;                // 'yandex' | 'auto' | конкретный SMTC id
   buttonMode: ButtonMode;
   /** Яндекс OAuth токен; пусто = анонимно */
@@ -129,18 +123,8 @@ export interface AppSettings {
   startMinimized: boolean;          // старт в трее
   closeToTray: boolean;             // закрытие окна → трей
   logLevel: LogLevel;
-  /** Тема окна: 'dark' (по умолчанию) или 'light' */
-  theme: 'dark' | 'light';
-  /** Акцент приложения: hex-цвет (например '#5865f2'); влияет на кнопки, табы,
-   *  фокус-кольца и декоративный фон. Валидируется в renderer (applyTheme). */
-  accent: string;
-  /** Фон окна: hex-цвет или null (CSS-дефолт). Производные поверхности выводятся
-   *  в CSS через color-mix; направление текста (bgTheme) по яркости фона. */
-  bg: string | null;
   /** Сохранённые пресеты мануальной активности (UI-фича, хранится как часть настроек) */
   manualPresets: ManualPreset[];
-  /** Сохранённые пользовательские пресеты оформления (акцент + фон), UI-фича */
-  colorPresets: ColorPreset[];
   /** Показано ли уже одноразовое уведомление о том, что приложение продолжает
    *  работать в трее после закрытия окна (Notification, показывается один раз). */
   trayHintShown: boolean;
@@ -152,16 +136,6 @@ export interface ManualPreset {
   name: string;
   /** Снимок полей мануальной формы (ключи manual*), применяется в форму */
   snapshot: Partial<AppSettings>;
-}
-
-// ─── Пользовательский пресет оформления (акцент + фон) ───────────────────
-export interface ColorPreset {
-  /** Имя пресета, задаёт пользователь */
-  name: string;
-  /** hex-цвет акцента */
-  accent: string;
-  /** hex-цвет фона */
-  bg: string;
 }
 
 // ─── Yandex account info (для отображения в UI рядом со статусом токена) ────

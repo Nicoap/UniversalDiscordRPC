@@ -92,8 +92,30 @@ $result | ConvertTo-Json -Compress
  *            'auto'   → текущая сессия,
  *            конкретный id → фильтр по этому id,
  *            '' → первая доступная.
+ * thumbnail: обложку из SMTC читать только по требованию — она дорогая (base64).
  */
-export function getPlaybackInfo(sessionFilter: string = 'auto'): Promise<MediaPlaybackInfo | null> {
+export function getPlaybackInfo(
+  sessionFilter: string = 'auto',
+  options: { thumbnail?: boolean } = {},
+): Promise<MediaPlaybackInfo | null> {
+  const thumbnailScript = options.thumbnail
+    ? `
+$thumb64 = $null
+try {
+    $thumbRef = $props.Thumbnail
+    if ($thumbRef) {
+        $stream = Await ($thumbRef.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+        $ms = New-Object System.IO.MemoryStream
+        $inStream = $stream.AsStreamForRead()
+        $inStream.CopyTo($ms)
+        $thumb64 = [Convert]::ToBase64String($ms.ToArray())
+        $inStream.Dispose()
+        $ms.Dispose()
+    }
+} catch { $thumb64 = $null }
+`
+    : '$thumb64 = $null\n';
+
   const script = WINRT_PREAMBLE + `
 $filter = '${escapeSingleQuote(sessionFilter)}'
 
@@ -126,22 +148,7 @@ if ($filter -eq 'yandex') {
 $props = Await ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
 $timeline = $session.GetTimelineProperties()
 
-$thumb64 = $null
-try {
-    $thumbRef = $props.Thumbnail
-    if ($thumbRef) {
-        $stream = Await ($thumbRef.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-        $ms = New-Object System.IO.MemoryStream
-        $inStream = $stream.AsStreamForRead()
-        $inStream.CopyTo($ms)
-        # ВАЖНО: ToArray() ДО Dispose() — чтение из уже disposed-стрима
-        # кидает ObjectDisposedException (особенно на .NET Core/PS7)
-        $thumb64 = [Convert]::ToBase64String($ms.ToArray())
-        $inStream.Dispose()
-        $ms.Dispose()
-    }
-} catch { $thumb64 = $null }
-
+${thumbnailScript}
 $status = 'stopped'
 try {
     # ВАЖНО: PlaybackStatus живёт на PlaybackInfo (session.GetPlaybackInfo()), а НЕ на
@@ -195,18 +202,14 @@ function escapeSingleQuote(s: string): string {
 
 function runPowerShell(script: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    // -EncodedCommand принимает Base64 от UTF-16LE строки скрипта напрямую через аргумент
-    // командной строки — не нужно писать/удалять временный .ps1-файл на каждом опросе
-    // (раньше: fs.writeFileSync + fs.unlinkSync на КАЖДОМ полле, каждые ~3с). Заодно
-    // снимает вопрос кодировки (BOM у файла) — UTF-16LE тут задаётся протоколом самого
-    // флага, а не эвристикой PowerShell при чтении файла (кириллица в названиях треков/
-    // исполнителей при этом не страдает — проверено тем же способом, что и раньше с BOM-файлом).
+    // -EncodedCommand: UTF-16LE Base64 через аргумент командной строки, без временных
+    // .ps1-файлов на каждом опросе. Кодировка задаётся самим флагом, BOM не нужен.
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
 
     execFile(
       POWERSHELL,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { timeout: 15000, windowsHide: true, maxBuffer: 20 * 1024 * 1024 },
+      { timeout: 15000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
           // Timeout/боевая ошибка → возвращаем ошибку, вызывающий обработает
@@ -220,11 +223,15 @@ function runPowerShell(script: string): Promise<string> {
 }
 
 /** Обёртка с таймаутом — как run_async(coro, timeout=10) в оригинале */
-export async function getPlaybackInfoWithTimeout(sessionFilter: string = 'auto', timeoutMs = 10000): Promise<MediaPlaybackInfo | null> {
+export async function getPlaybackInfoWithTimeout(
+  sessionFilter: string = 'auto',
+  timeoutMs = 10000,
+  options: { thumbnail?: boolean } = {},
+): Promise<MediaPlaybackInfo | null> {
   const timer = new Promise<null>((resolve) => {
     setTimeout(() => resolve(null), timeoutMs);
   });
-  return Promise.race([getPlaybackInfo(sessionFilter), timer]);
+  return Promise.race([getPlaybackInfo(sessionFilter, options), timer]);
 }
 
 /** Может ли модуль работать (Windows только) */

@@ -1,17 +1,17 @@
 {
-  "name": "yanmusdcrpc",
+  "name": "universal-discord-rpc",
   "version": "1.1.0",
-  "description": "YanMusDcRPC — Discord Rich Presence для Яндекс.Музыки с поддержкой ручного RPC",
+  "description": "Universal Discord RPC — Яндекс.Музыка и ручные активности в Discord Rich Presence",
   "main": "dist/main.js",
   "author": "Nicoap",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nicoap/YanMusDcRPC.git"
+    "url": "git+https://github.com/Nicoap/UniversalDiscordRPC.git"
   },
-  "homepage": "https://github.com/nicoap/YanMusDcRPC#readme",
+  "homepage": "https://github.com/Nicoap/UniversalDiscordRPC#readme",
   "bugs": {
-    "url": "https://github.com/nicoap/YanMusDcRPC/issues"
+    "url": "https://github.com/Nicoap/UniversalDiscordRPC/issues"
   },
   "keywords": [
     "discord",
@@ -25,7 +25,7 @@
     "build": "tsc && node scripts/copy-renderer.js",
     "start": "electron dist/main.js",
     "dev": "electron dist/main.js",
-    "test": "npm run build && node --test tests/",
+    "test": "npm run build && node --test",
     "dist": "npm run build && electron-builder"
   },
   "dependencies": {

@@ -1,6 +1,6 @@
 {
-  "appId": "io.github.nicoap.yanmusdcrpc",
-  "productName": "YanMusDcRPC",
+  "appId": "io.github.nicoap.universaldiscordrpc",
+  "productName": "Universal Discord RPC",
   "copyright": "Copyright © Nicoap",
   "files": [
     "dist/**/*",
@@ -20,7 +20,7 @@
     "output": "release"
   },
   "publish": [
-    { "provider": "github", "owner": "nicoap", "repo": "YanMusDcRPC" }
+    { "provider": "github", "owner": "Nicoap", "repo": "UniversalDiscordRPC" }
   ],
   "win": {
     "icon": "assets/icon.png",

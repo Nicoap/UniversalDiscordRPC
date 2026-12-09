@@ -24,10 +24,12 @@ export const YANDEX_MUSIC = {
 
 // ─── RPC Defaults ──────────────────────────────────────────────
 export const RPC_DEFAULTS = {
-  POLL_INTERVAL_MS: 3000,
+  /** Опрос SMTC: воспроизведение / пауза / нет сессии */
+  POLL_PLAYING_MS: 4000,
+  POLL_PAUSED_MS: 9000,
+  POLL_IDLE_MS: 15000,
   PAUSE_CLEAR_MS: 5 * 60 * 1000,  // 5 minutes
-  DISCORD_RECONNECT_MS: 3000,
-  MEDIA_TIMEOUT_MS: 10000,
+  MEDIA_TIMEOUT_MS: 8000,
   MAX_BUTTON_BYTES: 32,
 } as const;
 
@@ -74,6 +76,9 @@ export const TRAY_STRINGS = {
     open: 'Open Universal Discord RPC',
     autoMode: 'Yandex Music',
     manualRpc: 'Manual RPC',
+    clearActivity: 'Clear activity',
+    language: 'Language',
+    noTrack: 'Nothing is playing',
     quit: 'Quit',
     minimizedHint: 'Still running in the tray. Click the tray icon to open it again.',
   },
@@ -81,6 +86,9 @@ export const TRAY_STRINGS = {
     open: 'Открыть Universal Discord RPC',
     autoMode: 'Яндекс Музыка',
     manualRpc: 'Ручной RPC',
+    clearActivity: 'Очистить активность',
+    language: 'Язык',
+    noTrack: 'Ничего не играет',
     quit: 'Выход',
     minimizedHint: 'Приложение продолжает работать в трее. Кликните по значку, чтобы открыть снова.',
   },

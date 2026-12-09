@@ -1,45 +1,32 @@
-import { execFile } from 'child_process';
 import { Client } from 'discord-rpc';
 import { RPCPresence } from './types';
-import { RPC_DEFAULTS, DISCORD_CLIENT_IDS } from './config';
+import { DISCORD_CLIENT_IDS } from './config';
 
-// ─────────────────────────────────────────────────────────────────────────
-// Discord RPC (Rich Presence)
-// Портировано из WinYandexMusicRPC (FozerG/WinYandexMusicRPC):
-//   - ожидание Discord в процессах (проверка каждые 3с)
-//   - подключение с ретраями каждые 3с (DiscordNotFound / InvalidID / Exception)
-//   - PipeClosed / disconnected → автоматическое переподключение
-//   - clear() при паузе > 5 минут (обрабатывается в main, тут — примитив)
-//
-// Отличия от discord-rpc client.setActivity():
-//   - SET_ACTIVITY шлём СВОИМ билдером. client.js теряет activity.type
-//     (никогда не передаёт его в протокол) и ожидает partyId/partySize/partyMax
-//     на верхнем уровне, а наш RPCPresence несёт party = { id, size } —
-//     поэтому стандартный setActivity() молча дропал party. Свой билдер
-//     сохраняет и type, и party, и secrets, и instance.
-//   - Серии start()/stop() сериализованы через поколение сессии (sessionGen):
-//     цикл connectLoop живёт в своём поколении и умирает на первой проверке
-//     после stop()/перезапуска — никаких «зомби-логинов» и гонок.
-// ─────────────────────────────────────────────────────────────────────────
+// ── Discord RPC ───────────────────────────────────────────────────────────
+// SET_ACTIVITY отправляется собственным билдером: client.setActivity() теряет
+// type и ожидает party на верхнем уровне. Цикл подключения один на сессию,
+// перезапускается из kick() по разрыву, ошибке или таймауту запроса.
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const LOGIN_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 8_000;
+const DESTROY_TIMEOUT_MS = 1_500;
+const HEARTBEAT_MS = 30_000;
+const BACKOFF_MS = [1_000, 2_000, 3_000, 5_000, 10_000];
 
 export type RpcStatusListener = (connected: boolean) => void;
+export type RpcClientFactory = () => Client;
 
-/** Activity в формате протокола SET_ACTIVITY (ответственность discord-rpc client.js) */
 function buildActivityPayload(p: RPCPresence): Record<string, unknown> {
   const activity: Record<string, unknown> = {
     name: p.name,
     state: p.state,
     details: p.details,
-    type: p.type, // ← ключевое отличие от client.js: тип активности сохраняется
+    type: p.type,
     instance: !!p.instance,
   };
   if (p.startTimestamp || p.endTimestamp) {
-    activity.timestamps = {
-      start: p.startTimestamp,
-      end: p.endTimestamp,
-    };
+    activity.timestamps = { start: p.startTimestamp, end: p.endTimestamp };
   }
   if (p.largeImageKey || p.largeImageText || p.smallImageKey || p.smallImageText) {
     activity.assets = {
@@ -49,18 +36,9 @@ function buildActivityPayload(p: RPCPresence): Record<string, unknown> {
       small_text: p.smallImageText,
     };
   }
-  if (p.party) {
-    activity.party = {
-      id: p.party.id,
-      size: p.party.size,
-    };
-  }
+  if (p.party) activity.party = { id: p.party.id, size: p.party.size };
   if (p.matchSecret || p.joinSecret || p.spectateSecret) {
-    activity.secrets = {
-      match: p.matchSecret,
-      join: p.joinSecret,
-      spectate: p.spectateSecret,
-    };
+    activity.secrets = { match: p.matchSecret, join: p.joinSecret, spectate: p.spectateSecret };
   }
   if (p.buttons && p.buttons.length > 0) {
     activity.buttons = p.buttons.slice(0, 2).map((b) => ({ label: b.label, url: b.url }));
@@ -68,20 +46,33 @@ function buildActivityPayload(p: RPCPresence): Record<string, unknown> {
   return activity;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | null = null;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+// ── Менеджер соединения ───────────────────────────────────────────────────
 export class RpcManager {
   private client: Client | null = null;
   private _clientId: string = DISCORD_CLIENT_IDS.EN;
   private _connected = false;
   private _shouldRun = false;
-  /** Поколение активной сессии: растёт при каждом start/stop, инвалидирует старые циклы */
-  private sessionGen = 0;
   private readonly listeners = new Set<RpcStatusListener>();
-  private connectPromise: Promise<void> | null = null;
-  /** Неопубликованная активность — применяется сразу после подключения */
-  private pendingActivity: RPCPresence | null = null;
-  /** Текст последней ошибки SET_ACTIVITY — пробрасывается в UI, чтобы
-   *  пользователь видел РЕАЛЬНУЮ причину сбоя, а не общее "не применилось". */
+
+  private loopPromise: Promise<void> | null = null;
+  private disconnectResolver: (() => void) | null = null;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+
+  /** Последняя применённая активность: переотправляется после реконнекта */
+  private lastPresence: RPCPresence | null = null;
   private _lastError: string | null = null;
+
+  constructor(private readonly createClient: RpcClientFactory = () => new Client({ transport: 'ipc' })) {}
 
   get connected(): boolean {
     return this._connected;
@@ -109,25 +100,7 @@ export class RpcManager {
     for (const l of this.listeners) l(value);
   }
 
-  /** Проверка, запущен ли Discord (Discord.exe / DiscordCanary.exe / DiscordPTB.exe) */
-  isDiscordRunning(): Promise<boolean> {
-    return new Promise((resolve) => {
-      execFile('tasklist', ['/NH', '/FO', 'CSV'], { timeout: 5000 }, (err, stdout) => {
-        if (err) {
-          resolve(false);
-          return;
-        }
-        const names = ['discord.exe', 'discordcanary.exe', 'discordptb.exe'];
-        resolve(names.some((n) => stdout.toLowerCase().includes(n)));
-      });
-    });
-  }
-
-  /**
-   * Запуск (не блокирующий). Повторный вызов с тем же clientId — no-op.
-   * Смена clientId внутри живой сессии: чисто перезапускаемся (stop → start),
-   * пока идёт старый цикл — активность откладывается в pendingActivity.
-   */
+  // ── Запуск и остановка ──
   start(clientId?: string): void {
     if (this._shouldRun) {
       if (!clientId || clientId === this._clientId) return;
@@ -136,178 +109,183 @@ export class RpcManager {
     }
     if (clientId) this._clientId = clientId;
     this._shouldRun = true;
-    this.sessionGen++;
-    const gen = this.sessionGen;
-    this.connectPromise = this.connectLoop(gen);
+    this.kick();
   }
 
-  /** Остановка: инвалидируем цикл, чистим активность ДО destroy, ждём цикл.
-   *  Аварийный случай: если цикл застрял в 15-секундном login-timeout,
-   *  ожидание может достичь ~16,5 с — лучше подождать, чем оставить лишнюю
-   *  сессию. */
   async stop(): Promise<void> {
-    this.sessionGen++;
     this._shouldRun = false;
-    this.pendingActivity = null;
+    this.lastPresence = null;
+    this.stopHeartbeat();
+    this.signalDisconnect();
     const client = this.client;
     this.client = null;
     if (client) {
-      try {
-        if (this._connected) {
-          // Явно снимаем активность ДО destroy — иначе Discord оставит
-          // «Играет в …» висеть вечно после закрытия приложения.
-          const clear = client
-            .request('SET_ACTIVITY', { pid: process.pid, activity: null })
-            .catch(() => null);
-          await Promise.race([clear, sleep(1500)]);
-        }
-        await Promise.race([client.destroy(), sleep(1500)]);
-      } catch {
-        // ignore
+      if (this._connected) {
+        await withTimeout(
+          client.request('SET_ACTIVITY', { pid: process.pid, activity: null }).catch(() => null),
+          DESTROY_TIMEOUT_MS,
+          'clear timeout',
+        ).catch(() => null);
       }
+      void this.safeDestroy(client);
     }
     this.setConnected(false);
-    const cp = this.connectPromise;
-    this.connectPromise = null;
-    if (cp) await cp.catch(() => null);
+    const loop = this.loopPromise;
+    this.loopPromise = null;
+    if (loop) await withTimeout(loop, DESTROY_TIMEOUT_MS, 'loop stop timeout').catch(() => null);
   }
 
-  /** Сессия ещё жива? (выжила ли после stop/перезапуска) */
-  private isSessionValid(gen: number): boolean {
-    return this._shouldRun && this.sessionGen === gen;
+  // ── Цикл подключения ──
+  private kick(): void {
+    if (!this._shouldRun || this.loopPromise) return;
+    this.loopPromise = this.connectLoop().finally(() => {
+      this.loopPromise = null;
+    });
   }
 
-  /** Основной цикл: ждём Discord → логинимся → держим соединение. Умирает по гену. */
-  private async connectLoop(gen: number): Promise<void> {
-    while (this.isSessionValid(gen)) {
-      // 1. Ждём, пока Discord запущен
-      while (this.isSessionValid(gen)) {
-        if (await this.isDiscordRunning()) break;
-        this.setConnected(false);
-        await sleep(RPC_DEFAULTS.DISCORD_RECONNECT_MS);
-      }
-      if (!this.isSessionValid(gen)) return;
-
-      // 2. Логинимся с ретраями
+  private async connectLoop(): Promise<void> {
+    let attempt = 0;
+    while (this._shouldRun) {
       let candidate: Client | null = null;
       try {
-        candidate = new Client({ transport: 'ipc' });
-        const login = candidate.login({ clientId: this._clientId });
-        const timeout = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('login timeout')), 15000)
-        );
-        await Promise.race([login, timeout]);
-        // Пока логинились, нас могли остановить — не оставляем зомби-сессию
-        if (!this.isSessionValid(gen)) {
-          try { await candidate.destroy(); } catch { /* ignore */ }
+        candidate = this.createClient();
+        await withTimeout(candidate.login({ clientId: this._clientId }), LOGIN_TIMEOUT_MS, 'login timeout');
+        if (!this._shouldRun) {
+          void this.safeDestroy(candidate);
           return;
         }
-        if (this.client) {
-          try { await this.client.destroy().catch(() => null); } catch { /* ignore */ }
-          this.client = null;
-        }
-        // Пока уничтожали старый клиент, нас могли остановить/перезапустить —
-        // не оставляем зомби-сессию с connected=true (генеримующая гонка).
-        if (!this.isSessionValid(gen)) {
-          try { await candidate.destroy(); } catch { /* ignore */ }
-          return;
-        }
+        this.attachClient(candidate);
         this.client = candidate;
         candidate = null;
+        attempt = 0;
+        this._lastError = null;
         this.setConnected(true);
-        this.installEventHandlers();
-        this.flushPendingActivity(gen);
+        this.startHeartbeat();
+        this.resendPresence();
+        await this.waitForDisconnect();
       } catch (err) {
-        if (candidate) {
-          try { await candidate.destroy(); } catch { /* ignore */ }
-          candidate = null;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`[RPC] Discord connect failed: ${msg}`);
+        this._lastError = err instanceof Error ? err.message : String(err);
         this.setConnected(false);
-        await sleep(RPC_DEFAULTS.DISCORD_RECONNECT_MS);
+        if (candidate) void this.safeDestroy(candidate);
+        if (!this._shouldRun) return;
+        const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+        attempt++;
+        await sleep(delay);
       }
-      if (!this.isSessionValid(gen)) return;
-
-      // 3. Держим соединение (discord-rpc уведомит о разрыве → перезаход)
-      await new Promise<void>((resolve) => {
-        const check = setInterval(() => {
-          if (!this.isSessionValid(gen) || !this._connected) {
-            clearInterval(check);
-            resolve();
-          }
-        }, 500);
-      });
     }
   }
 
-  /** События клиента: сохраняем состояние, при разрыве позволяем перезайти */
-  private installEventHandlers(): void {
-    if (!this.client) return;
-    this.client.on('disconnected', (err: any) => {
-      console.error(`[RPC] Disconnected: ${err?.message || err}`);
-      this.setConnected(false);
+  // ── Живучесть соединения ──
+  private attachClient(client: Client): void {
+    const onBreak = (reason: unknown) => this.handleBreak(reason);
+    client.on('disconnected', onBreak);
+    client.on('error', onBreak);
+    client.on('close', onBreak);
+  }
+
+  private waitForDisconnect(): Promise<void> {
+    return new Promise((resolve) => {
+      this.disconnectResolver = resolve;
     });
   }
 
-  /** Применить отложенную активность сразу после логина (только для своего поколения) */
-  private flushPendingActivity(gen: number): void {
-    if (!this.isSessionValid(gen) || !this.client || !this.pendingActivity) return;
-    const payload = this.pendingActivity;
-    this.pendingActivity = null;
-    this.sendRaw(payload).catch((err: unknown) => {
-      console.error('[RPC] flush SET_ACTIVITY failed:', err instanceof Error ? err.message : err);
-    });
+  private signalDisconnect(): void {
+    const resolve = this.disconnectResolver;
+    this.disconnectResolver = null;
+    if (resolve) resolve();
   }
 
-  /** Сырая отправка SET_ACTIVITY (без задержки и статус-флагов) */
-  private async sendRaw(payload: RPCPresence): Promise<void> {
+  private handleBreak(reason: unknown): void {
+    if (this._shouldRun) {
+      const msg = reason instanceof Error ? reason.message : String(reason ?? 'connection lost');
+      if (msg) this._lastError = msg;
+    }
+    this.setConnected(false);
+    this.stopHeartbeat();
     const client = this.client;
-    if (!client) return;
-    await client.request('SET_ACTIVITY', { pid: process.pid, activity: buildActivityPayload(payload) });
+    this.client = null;
+    if (client) void this.safeDestroy(client);
+    this.signalDisconnect();
   }
 
-  /** Установить активность. false при ошибке — как rpc.update() из оригинала.
-   *  Важно: вызывающий код обязан проверять результат и пробрасывать его дальше —
-   *  раньше applyManualMode() игнорировал false и всегда отвечал ok:true в UI,
-   *  даже когда Discord реально отклонил активность. */
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      void this.heartbeat();
+    }, HEARTBEAT_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private async heartbeat(): Promise<void> {
+    if (!this._connected || !this.client || !this.lastPresence) return;
+    try {
+      await this.request('SET_ACTIVITY', {
+        pid: process.pid,
+        activity: buildActivityPayload(this.lastPresence),
+      });
+    } catch (err) {
+      this.handleBreak(err);
+    }
+  }
+
+  private async safeDestroy(client: Client): Promise<void> {
+    try {
+      await withTimeout(client.destroy(), DESTROY_TIMEOUT_MS, 'destroy timeout');
+    } catch {
+      // старый транспорт уже мёртв — ждать его закрытия бессмысленно
+    }
+  }
+
+  // ── Запросы ──
+  private async request(method: string, args: Record<string, unknown>): Promise<unknown> {
+    const client = this.client;
+    if (!client) throw new Error('not connected');
+    return withTimeout(client.request(method, args), REQUEST_TIMEOUT_MS, `${method} timeout`);
+  }
+
+  private resendPresence(): void {
+    const payload = this.lastPresence;
+    if (!payload) return;
+    this.request('SET_ACTIVITY', { pid: process.pid, activity: buildActivityPayload(payload) }).catch(
+      (err: unknown) => this.handleBreak(err),
+    );
+  }
+
   async setPresence(payload: RPCPresence): Promise<boolean> {
+    this.lastPresence = payload;
     if (!this._connected || !this.client) {
-      // Ещё не подключены — отложим до момента логина. Это НЕ ошибка —
-      // Discord может быть просто ещё не запущен, и активность применится при логине.
-      this.pendingActivity = payload;
       this._lastError = null;
       return true;
     }
     try {
-      await this.sendRaw(payload);
+      await this.request('SET_ACTIVITY', { pid: process.pid, activity: buildActivityPayload(payload) });
       this._lastError = null;
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[RPC] SET_ACTIVITY failed:', msg);
-      this._lastError = msg;
-      this.setConnected(false);
+      this._lastError = err instanceof Error ? err.message : String(err);
+      this.handleBreak(err);
       return false;
     }
   }
 
-  /** Очистить активность (может определить, что сессия закрыта) */
   async clearPresence(): Promise<void> {
-    this.pendingActivity = null;
-    const client = this.client;
-    if (!this._connected || !client) return;
+    this.lastPresence = null;
+    if (!this._connected || !this.client) return;
     try {
-      await client.request('SET_ACTIVITY', { pid: process.pid, activity: null });
-    } catch {
-      // ignore
+      await this.request('SET_ACTIVITY', { pid: process.pid, activity: null });
+    } catch (err) {
+      this.handleBreak(err);
     }
   }
 }
 
-/** ID клиента по языку + типу активности (как в WinYandexMusicRPC Config) */
-export function clientIdFor(language: 'en' | 'ru', activityType: number): string {
-  if (language === 'en') return DISCORD_CLIENT_IDS.EN;
-  // RU: PLAYING → "Играет в", всё остальное → "Слушает"
-  return activityType === 0 ? DISCORD_CLIENT_IDS.RU : DISCORD_CLIENT_IDS.RU_DECLINED;
+/** ID клиента по языку интерфейса; активность всегда LISTENING */
+export function clientIdFor(language: 'en' | 'ru'): string {
+  return language === 'en' ? DISCORD_CLIENT_IDS.EN : DISCORD_CLIENT_IDS.RU_DECLINED;
 }

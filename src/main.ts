@@ -45,14 +45,12 @@ import { MANUAL_DISCORD_APP_ID } from './secrets';
 app.setPath('userData', path.join(app.getPath('appData'), 'yanmusdcrpc'));
 
 // ─────────────────────────────────────────────────────────────────────────
-// YanMusDcRPC — main process
+// Universal Discord RPC — main process
 // Порт WinYandexMusicRPC (FozerG) на Electron/TypeScript.
-//   - Два ПАРАЛЛЕЛЬНЫХ RPC: Яндекс Музыка (clientId Яндекса)
-//     и мануал (свой App ID из src/secrets.ts). Оба могут работать одновременно,
-//     т.к. Discord разрешает две активности с разных App ID.
-//   - Цикл Яндекс Музыки воспроизводит оригинальную присутствие-логику
-//     (Presence.update из main.py): поля, таймстампы, пауза с очисткой
-//     через 5 минут, кнопки, small-иконки только для LISTENING.
+//   - Два независимых RPC: Яндекс Музыка и ручная активность; Discord допускает
+//     две активности с разных App ID одновременно.
+//   - Цикл Яндекс Музыки повторяет оригинальную логику присутствия: поля,
+//     таймстампы, пауза с очисткой через 5 минут, кнопки.
 // ─────────────────────────────────────────────────────────────────────────
 
 const LOG_LEVEL_RANK: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
@@ -69,8 +67,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoEnabled: true,
   manualEnabled: false,
   language: 'ru',
-  activityLanguage: 'ru',
-  autoActivityType: ActivityType.LISTENING,
   autoSessionId: 'yandex',
   buttonMode: 'both',
   yandexToken: '',
@@ -95,11 +91,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   startMinimized: false,
   closeToTray: false,
   logLevel: 'info',
-  theme: 'dark',
-  accent: '#ffb347',
-  bg: '#1b0f2b',
   manualPresets: [],
-  colorPresets: [],
   trayHintShown: false,
 };
 
@@ -206,6 +198,7 @@ export class AppController {
   // ── Цикл Яндекс Музыки ──
   private autoRunning = false;
   private autoTimer: NodeJS.Timeout | null = null;
+  private pollInFlight = false;
   private currentLabel: string | null = null;
   /** Снят сразу после того, как autoRpc вернулся в строй (регистрируется в registerIpc()) —
    *  заставляет очередной autoPoll переотправить presence даже если трек уже был на
@@ -248,6 +241,12 @@ export class AppController {
   // ── UI-состояние ──
   private lastMedia: MediaPlaybackInfo | null = null;
   private lastSearch: YandexTrackResult | null = null;
+  /** Подпись последнего отправленного в renderer трека — не гоняем один и тот же
+   *  payload (с base64-обложкой) по IPC на каждом поллинге. */
+  private lastTrackSig: string | null = null;
+  /** Обложка текущего трека из SMTC. Читается один раз на трек (дорогой PowerShell-вызов). */
+  private thumbKey: string | null = null;
+  private lastThumbBase64 = '';
   private readonly searchCache = new Map<string, SearchCacheEntry>();
   private static readonly SEARCH_CACHE_MAX_AGE = 30_000;
   /** Кэш данных аккаунта Яндекса по текущему токену — не долбим login.yandex.ru
@@ -295,10 +294,7 @@ export class AppController {
   /** Загружает настройки из settings.json. Возвращает true, если нашлись легаси-поля
    *  старой схемы или настройки были восстановлены из бэкапа (тогда файл желательно переписать). */
   loadSettings(): boolean {
-    // Миграция после переименования: каталог userData закреплён за yanmusdcrpc,
-    // а раньше настройки жили в %APPDATA%\Electron (dev через `electron dist/main.js`)
-    // или в %APPDATA%\universal-discord-rpc (очень старые сборки).
-    // Переносим settings.json один раз из первого существующего источника.
+    // Перенос settings.json из каталогов ранних версий (dev-сборка Electron и старый productName).
     const LEGACY_USERDATA_DIRS = ['universal-discord-rpc', 'Electron'];
     if (!fs.existsSync(this.settingsPath)) {
       for (const legacyDir of LEGACY_USERDATA_DIRS) {
@@ -349,15 +345,6 @@ export class AppController {
     // или остаться от старой версии. Невалидный language привёл бы к
     // LANG_STRINGS[language] === undefined → TypeError в autoPoll → крах main.
     if (this.settings.language !== 'ru' && this.settings.language !== 'en') this.settings.language = 'ru';
-    // activityLanguage — новое поле (раньше язык активности был жёстко привязан к language).
-    // Если в settings.json его ещё нет (старый файл) — наследуем от текущего language,
-    // чтобы активность в Discord не переключилась молча при обновлении приложения.
-    if (stored.activityLanguage === undefined) {
-      this.settings.activityLanguage = this.settings.language;
-      migrated = true;
-    } else if (this.settings.activityLanguage !== 'ru' && this.settings.activityLanguage !== 'en') {
-      this.settings.activityLanguage = 'ru';
-    }
     // Миграция легаси-поля mode → независимые флаги
     if (stored.mode === 'auto') {
       this.settings.autoEnabled = true;
@@ -368,8 +355,7 @@ export class AppController {
     }
     delete (this.settings as Partial<AppSettings> & { mode?: 'auto' | 'manual' }).mode;
 
-    // Миграция легаси-полей ручного RPC (старая схема v1) → новая (v2):
-    // manualAppId — отбрасывается (App ID мануала теперь в src/secrets.ts),
+    // Миграция полей ручного RPC из схемы v1:
     // manualParty.{id,size,max} → manualPartyId/Size/Max,
     // manual{Join,Match,Spectate}Secret → manualSecrets.{join,match,spectate}
     const legacy = stored as Partial<AppSettings> & {
@@ -395,12 +381,23 @@ export class AppController {
         migrated = true;
       }
     }
-    // Зачистка легаси-ключей, чтобы не дублировались в settings.json.
-    // manualAppId ЗДЕСЬ НЕ ТРОГАЕМ — это теперь реальное поле схемы (свой App ID ручного
-    // режима), а не легаси v1-поле — его удаление здесь стёрло бы пользовательский ввод
-    // сразу после загрузки settings.json.
+    // Зачистка устаревших ключей схемы. manualAppId — реальное поле, его не удаляем.
     const s = this.settings as unknown as Record<string, unknown>;
-    for (const key of ['manualParty', 'manualJoinSecret', 'manualMatchSecret', 'manualSpectateSecret', 'discordAppId', 'manualUseAutoApp']) {
+    const removedKeys = [
+      'manualParty',
+      'manualJoinSecret',
+      'manualMatchSecret',
+      'manualSpectateSecret',
+      'discordAppId',
+      'manualUseAutoApp',
+      'activityLanguage',
+      'autoActivityType',
+      'theme',
+      'accent',
+      'bg',
+      'colorPresets',
+    ];
+    for (const key of removedKeys) {
       if (key in s) {
         delete s[key];
         migrated = true;
@@ -409,13 +406,9 @@ export class AppController {
     return migrated || needsResave;
   }
 
-  /** Атомарная запись: сначала во временный файл в ТОЙ ЖЕ папке, потом rename поверх
-   *  целевого файла. rename в пределах одного тома атомарен и на Windows, и на POSIX —
-   *  даже если процесс/ПК упадёт между этими двумя шагами, settings.json останется
-   *  ЛИБО старым ПОЛНОСТЬЮ ЦЕЛЫМ файлом, либо станет новым полностью целым —
-   *  никогда не окажется наполовину записанным (в отличие от прямого writeFileSync
-   *  поверх файла, как было раньше — именно это теряло все настройки при краше ПК/приложения).
-   *  Попутно обновляет резервную копию (settings.json.bak) тем же атомарным способом. */
+  /** Атомарная запись: временный файл в той же папке, затем rename поверх целевого.
+   *  При падении процесса файл остаётся либо старым, либо новым целиком.
+   *  Резервная копия settings.json.bak пишется так же. */
   saveSettings(): void {
     try {
       const data = { ...this.settings } as Partial<AppSettings> & { mode?: string };
@@ -536,18 +529,14 @@ export class AppController {
   startAutoController(): void {
     if (this.autoRunning) return;
     this.autoRunning = true;
-    const id = clientIdFor(this.settings.activityLanguage, this.settings.autoActivityType);
-    // start() не блокирует: при живом RPC на другом clientId сам перезапустится,
-    // активность autoPoll отложится в pendingActivity до логина.
-    void this.autoRpc.start(id);
-    this.autoTimer = setInterval(() => { void this.autoPoll(); }, RPC_DEFAULTS.POLL_INTERVAL_MS);
-    void this.autoPoll();
+    void this.autoRpc.start(clientIdFor(this.settings.language));
+    this.scheduleAutoPoll(0);
   }
 
   async stopAutoController(): Promise<void> {
     this.autoRunning = false;
     if (this.autoTimer) {
-      clearInterval(this.autoTimer);
+      clearTimeout(this.autoTimer);
       this.autoTimer = null;
     }
     await this.autoRpc.stop();
@@ -564,8 +553,35 @@ export class AppController {
     this.updateAutoTrack(null, null);
   }
 
-  /** Основной цикл Яндекс Музыки — порт Presence.update() из WinYandexMusicRPC */
+  /** Интервал следующего опроса: реже на паузе и без медиа-сессии */
+  private nextPollDelay(): number {
+    const media = this.lastMedia;
+    if (!media) return RPC_DEFAULTS.POLL_IDLE_MS;
+    return media.isPaused ? RPC_DEFAULTS.POLL_PAUSED_MS : RPC_DEFAULTS.POLL_PLAYING_MS;
+  }
+
+  private scheduleAutoPoll(delayMs: number): void {
+    if (this.autoTimer) clearTimeout(this.autoTimer);
+    if (!this.autoRunning) return;
+    this.autoTimer = setTimeout(() => { void this.autoPoll(); }, delayMs);
+  }
+
+  /** Следующий опрос планируется только после завершения текущего — без наложения */
   private async autoPoll(): Promise<void> {
+    if (!this.autoRunning || this.pollInFlight) return;
+    this.pollInFlight = true;
+    try {
+      await this.pollPlayback();
+    } catch (err) {
+      this.logger.error(`Auto poll failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.pollInFlight = false;
+      this.scheduleAutoPoll(this.nextPollDelay());
+    }
+  }
+
+  /** Один цикл Яндекс Музыки — порт Presence.update() из WinYandexMusicRPC */
+  private async pollPlayback(): Promise<void> {
     if (!this.autoRunning) return;
     // Снимаем флаг реконнекта РОВНО ОДИН раз за полл — независимо от того, какая ветка
     // ниже его реально использует (иначе флаг мог бы остаться висеть и ложно сработать повторно).
@@ -595,6 +611,20 @@ export class AppController {
       return;
     }
     this.lastMedia = media;
+    // Обложку из SMTC читаем только на смене трека: без кэша приходилось бы
+    // кодировать её в base64 в каждом поллинге (лишние секунды CPU и мегабайты IO).
+    const mediaKey = `${media.title}|${media.artist}`;
+    if (mediaKey !== this.thumbKey) {
+      this.thumbKey = mediaKey;
+      this.lastThumbBase64 = '';
+      try {
+        const detailed = await getPlaybackInfoWithTimeout(this.sessionFilter(), RPC_DEFAULTS.MEDIA_TIMEOUT_MS, { thumbnail: true });
+        this.lastThumbBase64 = detailed?.thumbnailBase64 ?? '';
+      } catch (err) {
+        this.logger.warn(`SMTC thumbnail read failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    media.thumbnailBase64 = this.lastThumbBase64;
 
     // 2. Поиск на Яндексе (обложка, ссылка, альбом) с кэшем 30с.
     //    Фатальные ошибки (регион 451/404, истёкший токен 403, сеть) → успех=False
@@ -711,7 +741,7 @@ export class AppController {
    *  (например вручную «de») не должно ронять цикл Яндекс Музыки: LANG_STRINGS['de'] === undefined,
    *  а lang.playing выбрасывал бы TypeError вне try/catch → крах main-процесса. */
   private langStrings(): (typeof LANG_STRINGS)[keyof typeof LANG_STRINGS] {
-    return LANG_STRINGS[this.settings.activityLanguage] ?? LANG_STRINGS.ru;
+    return LANG_STRINGS[this.settings.language] ?? LANG_STRINGS.ru;
   }
 
   /** Строки контекстного меню трея по language (аналог langStrings). */
@@ -736,7 +766,6 @@ export class AppController {
 
   /** Playing-presence — точный порт ветки оригинала */
   private buildAutoPresence(media: MediaPlaybackInfo, search: YandexTrackResult | null): RPCPresence {
-    const s = this.settings;
     const lang = this.langStrings();
 
     const title = search?.title ?? media.title;
@@ -748,7 +777,7 @@ export class AppController {
     // лагающихся/замирающих значений SMTC; Discord сам отсчитывает от startTimestamp.
     // null → таймстампов нет (длительность неизвестна).
     const presence: RPCPresence = {
-      type: s.autoActivityType,
+      type: ActivityType.LISTENING,
       // Заголовок активности: «трек — артист» вместо имени приложения
       name: truncateString(`${title} — ${artistLine}`, 128),
       details: singleChar(trimChars(title, 40)),
@@ -771,18 +800,15 @@ export class AppController {
     const buttons = this.buildAutoButtons(search);
     if (buttons.length > 0) presence.buttons = buttons;
 
-    // Small-иконка Playing — только для LISTENING (язык АКТИВНОСТИ, не интерфейса)
-    if (s.autoActivityType === ActivityType.LISTENING) {
-      presence.smallImageKey = s.activityLanguage === 'ru' ? SMALL_IMAGE_URLS.PLAYING_RU : SMALL_IMAGE_URLS.PLAYING_EN;
-      presence.smallImageText = lang.playing;
-    }
+    // Small-иконка Playing (активность всегда LISTENING)
+    presence.smallImageKey = this.settings.language === 'ru' ? SMALL_IMAGE_URLS.PLAYING_RU : SMALL_IMAGE_URLS.PLAYING_EN;
+    presence.smallImageText = lang.playing;
 
     return presence;
   }
 
   /** Pause-presence — точный порт ветки паузы оригинала (таймстампов нет) */
   private buildAutoPausePresence(media: MediaPlaybackInfo, search: YandexTrackResult | null): RPCPresence {
-    const s = this.settings;
     const lang = this.langStrings();
 
     const title = search?.title ?? media.title;
@@ -790,7 +816,7 @@ export class AppController {
     const album = search?.albumTitle ?? '';
 
     const presence: RPCPresence = {
-      type: s.autoActivityType,
+      type: ActivityType.LISTENING,
       name: truncateString(`${title} — ${artistLine}`, 128),
       details: singleChar(trimChars(title, 40)),
       state: singleChar(trimChars(artistLine, 40)),
@@ -802,19 +828,17 @@ export class AppController {
       presence.largeImageText = singleChar(trimChars(album, 25));
     }
 
-    // Paused.png для обоих языков в оригинале (строка 319); выбор сохраняем по языку АКТИВНОСТИ
-    presence.smallImageKey = s.activityLanguage === 'ru' ? SMALL_IMAGE_URLS.PAUSED_RU : SMALL_IMAGE_URLS.PAUSED_EN;
+    // Paused.png для обоих языков в оригинале; выбор по языку интерфейса
+    presence.smallImageKey = this.settings.language === 'ru' ? SMALL_IMAGE_URLS.PAUSED_RU : SMALL_IMAGE_URLS.PAUSED_EN;
     presence.smallImageText = lang.paused;
 
     const buttons = this.buildAutoButtons(search);
     if (buttons.length > 0) presence.buttons = buttons;
 
-    // Позиция на паузе: LISTENING + position>0 → large_text = pauseText; position>0 → small_text = pauseText
+    // Позиция на паузе: LISTENING → large_text = pauseText; position>0 → small_text = pauseText
     if (media.positionMs > 0) {
       const pauseText = `${lang.paused} ${formatDuration(media.positionMs)} / ${formatDuration(media.durationMs)}`.slice(0, 128);
-      if (s.autoActivityType === ActivityType.LISTENING) {
-        presence.largeImageText = pauseText;
-      }
+      presence.largeImageText = pauseText;
       presence.smallImageText = pauseText;
     }
 
@@ -878,9 +902,8 @@ export class AppController {
 
   private buildManualPresence(): RPCPresence {
     const s = this.settings;
-    // Discord отклоняет SET_ACTIVITY целиком, если details/state/подписи к картинкам превышают
-    // 128 символов — раньше эти поля ничем не ограничивались (в отличие от manualName),
-    // и длинный ввод мог молча валить всю активность без видимой причины.
+    // Discord отклоняет SET_ACTIVITY целиком, если details/state/подписи к картинкам
+    // превышают 128 символов, поэтому обрезаем их до отправки.
     const details = s.manualDetails ? truncateString(s.manualDetails, 128) : '';
     // Если заполнено только state без details — в старых клиентах Discord вторая строка
     // без первой иногда не отрисовывается (активность «выглядит некорректно»).
@@ -974,13 +997,10 @@ export class AppController {
     void this.manualRpc.start(this.manualClientId());
     const presence = this.buildManualPresence();
     const key = JSON.stringify(presence);
-    // applyManualMode() вызывается ИЗ ЛЮБОГО applySettings() — включая несвязанные
-    // сохранения (тема/автозапуск и т.п., теперь ещё и автосохраняемые). Без этой
-    // проверки мы бы без надобности переотправляли ту же активность при любом чихе — а это
-    // лишний шанс отвоевать у Discord единственный слот локальной активности у других приложений.
+    // Дедупликация: applyManualMode() вызывается из любого applySettings(), а лишняя
+    // переотправка отвоёвывает слот локальной активности у других приложений.
     if (key === this.lastSentManualPresenceKey) return { ok: true };
-    // Раньше результат setPresence() игнорировался, и UI всегда показывал «применено✓»,
-    // даже когда Discord реально отклонил SET_ACTIVITY (из-за длины/невалидного поля и т.п.).
+    // Возвращаем реальный результат: UI не должен показывать «применено», если Discord отклонил запрос.
     const ok = await this.manualRpc.setPresence(presence);
     if (ok) {
       this.lastSentManualPresenceKey = key;
@@ -1011,8 +1031,8 @@ export class AppController {
       app.setLoginItemSettings({ openAtLogin: !!this.settings.autoStart });
     }
 
-    const autoIdNow = clientIdFor(this.settings.activityLanguage, this.settings.autoActivityType);
-    const autoIdPrev = clientIdFor(prev.activityLanguage ?? 'ru', prev.autoActivityType ?? ActivityType.LISTENING);
+    const autoIdNow = clientIdFor(this.settings.language);
+    const autoIdPrev = clientIdFor(prev.language ?? 'ru');
 
     if (this.settings.autoEnabled) {
       if (!this.autoRunning) {
@@ -1081,35 +1101,43 @@ export class AppController {
 
   private updateAutoTrack(media: MediaPlaybackInfo | null, search: YandexTrackResult | null, isPausedOverride?: boolean): void {
     if (!this.window || this.window.isDestroyed()) return;
+    const track = media ? this.toTrackInfo(media, isPausedOverride) : null;
+    // Позиция в подпись не входит: renderer ведёт таймер сам от якоря, а каждый
+    // поллинг присылать по IPC обложку в base64 бессмысленно.
+    const sig = `${track ? JSON.stringify({ ...track, positionMs: 0 }) : 'null'}|${search ? JSON.stringify(search) : ''}`;
+    if (sig === this.lastTrackSig) return;
+    this.lastTrackSig = sig;
     this.window.webContents.send(EV.trackUpdate, {
-      track: media ? this.toTrackInfo(media, isPausedOverride) : null,
+      track,
       searchResult: search ? { ...search } : null,
     });
+    this.refreshTrayMenu();
   }
 
   // ── Окно / трей ───────────────────────────────────────────────────────────
   createWindow(): void {
     const appIcon = this.loadAppIcon();
     const win = new BrowserWindow({
-      width: 960,
-      height: 720,
-      minWidth: 720,
-      minHeight: 540,
-      title: 'YanMusDcRPC',
+      width: 1000,
+      height: 760,
+      minWidth: 880,
+      minHeight: 620,
+      title: 'Universal Discord RPC',
       icon: appIcon.isEmpty() ? undefined : appIcon,
-      backgroundColor: '#1b0f2b',
+      backgroundColor: '#241D36',
       show: false,
       webPreferences: {
         preload: path.join(__dirname, 'renderer', 'preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
         spellcheck: false,
-        // Таймер UI-превью (setInterval в renderer) не должен замораживаться,
-        // когда окно свёрнуто/скрыто в трей — иначе позиция «застывает».
-        backgroundThrottling: false,
+        // Таймер превью пересчитывается от якоря при каждом тике, поэтому
+        // троттлинг скрытого/перекрытого окна не ломает позицию, но экономит CPU.
+        backgroundThrottling: true,
       },
     });
     this.window = win;
+    this.lastTrackSig = null;
 
     win.once('ready-to-show', () => {
       if (!this.settings.startMinimized) win.show();
@@ -1123,7 +1151,7 @@ export class AppController {
           this.settings.trayHintShown = true;
           this.saveSettings();
           try {
-            new Notification({ title: 'YanMusDcRPC', body: this.trayStrings().minimizedHint }).show();
+            new Notification({ title: 'Universal Discord RPC', body: this.trayStrings().minimizedHint }).show();
           } catch {
             // Notification недоступен на некоторых системах — не критично, окно всё равно свернётся.
           }
@@ -1141,7 +1169,7 @@ export class AppController {
 
   private createTray(): void {
     this.tray = new Tray(this.createTrayIcon());
-    this.tray.setToolTip('YanMusDcRPC');
+    this.tray.setToolTip('Universal Discord RPC');
     this.refreshTrayMenu();
     this.tray.on('click', () => this.showWindow());
     this.tray.on('double-click', () => this.showWindow());
@@ -1151,12 +1179,8 @@ export class AppController {
  *  Путь от __dirname (dist/), а не app.getAppPath(): при запуске
  *  `electron dist/main.js` app path указывает на dist/, а не на корень проекта. */
   private loadAppIcon(): NativeImage {
-    // Сначала пробуем путь относительно __dirname (работает и в dev, и в собранном виде —
-    // electron-builder кладёт assets/ внутрь app.asar рядом с dist/, а Electron прозрачно
-    // читает файлы из asar). Если по какой-то причине это не сработало (именно это
-    // было причиной пропавшей иконки в трее в собранной сборке, пока assets/ вообще
-    // не попадал в пакет), падаем на гарантированную копию вне asar через extraResources
-    // (electron-builder.json), где это всегда обычный файл на диске.
+    // Сначала assets/icon.png относительно __dirname (в asar), затем копия вне asar
+    // через extraResources (electron-builder.json).
     const candidates = [path.join(__dirname, '..', 'assets', 'icon.png')];
     if (app.isPackaged) candidates.push(path.join(process.resourcesPath, 'assets', 'icon.png'));
     for (const p of candidates) {
@@ -1227,33 +1251,66 @@ export class AppController {
     return img;
   }
 
-  /** Контекстное меню трея с чекбоксами режимов */
+  /** Контекстное меню трея: текущий трек, режимы, очистка и язык */
   private refreshTrayMenu(): void {
     if (!this.tray) return;
-    const menu = Menu.buildFromTemplate([
-      { label: this.trayStrings().open, click: () => this.showWindow() },
+    const t = this.trayStrings();
+    const statusLabel = this.settings.autoEnabled
+      ? (this.currentLabel ?? t.noTrack)
+      : (this.settings.manualEnabled ? t.manualRpc : t.noTrack);
+    this.tray.setToolTip(statusLabel === t.noTrack ? 'Universal Discord RPC' : `Universal Discord RPC — ${statusLabel}`);
+    this.tray.setContextMenu(Menu.buildFromTemplate([
+      { label: truncateString(statusLabel, 60), enabled: false },
+      { type: 'separator' },
+      { label: t.open, click: () => this.showWindow() },
       { type: 'separator' },
       {
-        label: this.trayStrings().autoMode,
+        label: t.autoMode,
         type: 'checkbox',
         checked: !!this.settings.autoEnabled,
         click: (item) => void this.applySettings({ autoEnabled: item.checked }),
       },
       {
-        label: this.trayStrings().manualRpc,
+        label: t.manualRpc,
         type: 'checkbox',
         checked: !!this.settings.manualEnabled,
         click: (item) => void this.applySettings({ manualEnabled: item.checked }),
       },
+      {
+        label: t.clearActivity,
+        enabled: !!this.settings.autoEnabled || !!this.settings.manualEnabled,
+        click: () => void this.clearAllPresence(),
+      },
       { type: 'separator' },
       {
-        label: this.trayStrings().quit,
+        label: t.language,
+        submenu: [
+          { label: 'Русский', type: 'radio', checked: this.settings.language === 'ru', click: () => void this.applySettings({ language: 'ru' }) },
+          { label: 'English', type: 'radio', checked: this.settings.language === 'en', click: () => void this.applySettings({ language: 'en' }) },
+        ],
+      },
+      { type: 'separator' },
+      {
+        label: t.quit,
         click: () => {
           void this.shutdown().finally(() => app.quit());
         },
       },
-    ]);
-    this.tray.setContextMenu(menu);
+    ]));
+  }
+
+  /** Очистка обеих активностей (трей) — авто-режим замолкает до смены трека */
+  private async clearAllPresence(): Promise<void> {
+    await this.autoRpc.clearPresence();
+    await this.manualRpc.clearPresence();
+    this.lastSentAutoPresenceKey = null;
+    this.lastSentManualPresenceKey = null;
+    this.wasPaused = false;
+    this.pausedSinceMs = null;
+    this.pauseCleared = false;
+    this.clearSuppressedUntilMs = Date.now() + MANUAL_CLEAR_SUPPRESS_MS;
+    this.updateAutoTrack(this.lastMedia, this.lastSearch);
+    this.logger.info('All presences cleared (tray)');
   }
 
   showWindow(): void {
@@ -1300,19 +1357,15 @@ export class AppController {
   // ── IPC ───────────────────────────────────────────────────────────────────
   registerIpc(): void {
     this.logger.onLine = (line) => this.pushLog(line);
-    // Раньше разрыв связи с Discord (своя ошибка IPC / Discord перезапустился или выключили) означал,
-    // что после восстановления соединения (RpcManager.connectLoop уже умеет переподключение с ретраями)
-    // активность так и не возвращалась сама собой: дедуп-гейт по presence-ключу в главном цикле
-    // считал, что если сама presence не изменилась — повторно слать SET_ACTIVITY не надо, а Discord после
-    // нового подключения ничего о старой активности не помнит. Ниже сбрасываем дедуп-ключи и
-    // форсируем немедленную переотправку при каждом восстановлении связи, вместо того чтобы ждать,
-    // пока пользователь вручную не переключит вкл/выкл.
+    // После разрыва связи с Discord (перезапуск/выключение) новая сессия ничего не знает
+    // о прошлой активности, а дедуп по ключу presence не даст отправить её повторно.
+    // При каждом восстановлении сбрасываем ключи и переопрашиваем трек сразу, не дожидаясь
+    // следующего опроса, — активность возвращается без ручного переключения.
     this.autoRpc.onStatus((connected) => {
       if (connected) {
         this.lastSentAutoPresenceKey = null;
         this.autoReconnected = true;
-        // Если авто-режим включён — не ждём до конца текущего POLL_INTERVAL_MS,
-        // а сразу же переопрашиваем трек и восстанавливаем активность как можно быстрее.
+        // Авто-режим включён — опрашиваем трек сразу, не ожидая конца текущего интервала.
         if (this.autoRunning) void this.autoPoll();
       }
       this.pushStatus();
@@ -1439,7 +1492,7 @@ export class AppController {
     // и перезаписываем после миграции легаси-полей старой схемы.
     if (!fs.existsSync(this.settingsPath) || migrated) this.saveSettings();
     this.logger.configure(this.settings.logLevel || 'info', path.join(app.getPath('userData'), 'rpc.log'));
-    this.logger.info('YanMusDcRPC started');
+    this.logger.info('Universal Discord RPC started');
     this.registerIpc();
     this.createWindow();
     if (this.settings.autoStart) {
