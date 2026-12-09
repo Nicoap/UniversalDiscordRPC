@@ -781,6 +781,10 @@
       *, *::before, *::after { animation: none !important; transition: none !important; }
       .drawer { transition: none; }
     }
+    /* Окно свёрнуто/в трее: ни одной анимации — Chromium не тратит CPU на кадры */
+    body.is-window-hidden *, body.is-window-hidden *::before, body.is-window-hidden *::after {
+      animation-play-state: paused !important;
+    }
 
     /* ---------- Polish: contrast, controls, layout ---------- */
     :root { --muted: #b6aecb; --border: #4a4166; }

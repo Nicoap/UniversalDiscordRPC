@@ -60,6 +60,7 @@ const api = {
   app: {
     close: () => ipcRenderer.invoke('app:close'),
     openDataDir: () => ipcRenderer.invoke('data:open-dir'),
+    onWindowState: (cb) => subscribe('window-state', cb),
   },
 };
 

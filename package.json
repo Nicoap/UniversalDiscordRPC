@@ -1,6 +1,6 @@
 {
   "name": "yanmusdcrpc",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "YanMusDcRPC — Discord Rich Presence для Яндекс.Музыки и ручных активностей",
   "main": "dist/main.js",
   "author": "Nicoap",

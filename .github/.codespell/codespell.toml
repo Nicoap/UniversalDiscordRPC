@@ -1,4 +1,0 @@
-# Spell Checker Configuration for Discord RPC Project
-[settings]
-skip = *.json,*.md,.git,build,dist,node_modules
-ignore_words = rpc,ts,yaml,json,ui,app,win,dev

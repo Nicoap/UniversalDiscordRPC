@@ -168,9 +168,9 @@ const I18N_RU = {
     autostart: 'Запускать вместе с Windows',
     autostartHint: 'Автозапуск в системном трее',
     startMinimized: 'Запускать свёрнутым',
-    startMinimizedHint: 'Окно не открывается при старте',
+    startMinimizedHint: 'Старт в трее без создания окна',
     closeToTray: 'Закрывать в трей',
-    closeToTrayHint: 'Крестик скрывает окно, приложение продолжает работу',
+    closeToTrayHint: 'Крестик освобождает окно, приложение остаётся в трее',
     interface: 'Интерфейс и данные',
     language: 'Язык интерфейса и активности',
     logLevel: 'Уровень логирования',
@@ -341,9 +341,9 @@ const I18N_EN = {
     autostart: 'Launch with Windows',
     autostartHint: 'Start minimized to the tray',
     startMinimized: 'Start minimized',
-    startMinimizedHint: 'The window stays hidden on launch',
+    startMinimizedHint: 'Starts in the tray without creating a window',
     closeToTray: 'Close to tray',
-    closeToTrayHint: 'The close button hides the window and keeps the app running',
+    closeToTrayHint: 'Closing frees the window; the app keeps running in the tray',
     interface: 'Interface and data',
     language: 'Interface and activity language',
     logLevel: 'Log level',
@@ -1295,12 +1295,18 @@ function computePreviewElapsedMs(tr) {
   return Math.min(previewAnchorMs + (Date.now() - previewAnchorAt), cap);
 }
 
+function stopPreviewTicker() {
+  if (!previewTickerTimer) return;
+  clearInterval(previewTickerTimer);
+  previewTickerTimer = null;
+}
+
 function ensurePreviewTickerRunning() {
   if (previewTickerTimer) return;
+  if (document.hidden || document.body.classList.contains('is-window-hidden')) return;
   previewTickerTimer = setInterval(() => {
     if (!previewTickData || !previewTickData.track) {
-      clearInterval(previewTickerTimer);
-      previewTickerTimer = null;
+      stopPreviewTicker();
       return;
     }
     setSoundwavePaused(previewTickData.track.isPaused);
@@ -1318,16 +1324,38 @@ function drawTrackCard(data) {
 }
 
 // Окно снова видно — пересаживаем якорь и тянем свежую позицию
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') return;
+// Скрытое/свёрнутое окно: гасим анимации и тикер, чтобы CPU в трее был почти нулевым.
+function setWindowHidden(hidden) {
+  document.body.classList.toggle('is-window-hidden', !!hidden);
+  if (hidden) {
+    stopPreviewTicker();
+    return;
+  }
   if (previewTickData) {
     updatePreviewAnchor(previewTickData);
     ensurePreviewTickerRunning();
+    updateAutoTimerText();
   }
   api.status
     .track()
-    .then((data) => { if (data && data.track) drawTrackCard(data); })
-    .catch(() => { /* тикер продолжит по последним данным */ });
+    .then((data) => drawTrackCard(data))
+    .catch(() => { /* остаёмся на последних данных */ });
+  api.log
+    .get(200)
+    .then((text) => {
+      const view = $('log-view');
+      if (!view) return;
+      view.textContent = typeof text === 'string' && text ? text : t('logs.empty');
+      view.classList.toggle('log-empty', !(typeof text === 'string' && text));
+      view.scrollTop = view.scrollHeight;
+    })
+    .catch(() => { /* лог не критичен */ });
+}
+
+api.app.onWindowState((visible) => setWindowHidden(!visible));
+
+document.addEventListener('visibilitychange', () => {
+  setWindowHidden(document.hidden);
 });
 
 // ── Превью ручного RPC ─────────────────────────────────────────────────

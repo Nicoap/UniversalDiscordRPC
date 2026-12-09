@@ -126,6 +126,7 @@ const EV = {
   trackUpdate: 'track-update',
   logUpdate: 'log-update',
   settingsUpdate: 'settings-update',
+  windowState: 'window-state',
 } as const;
 
 interface SearchCacheEntry {
@@ -246,6 +247,8 @@ export class AppController {
   /** Подпись последнего отправленного в renderer трека — не гоняем один и тот же
    *  payload (с base64-обложкой) по IPC на каждом поллинге. */
   private lastTrackSig: string | null = null;
+  /** Последний отправленный в renderer статус — шапка не перерисовывается на каждый поллинг. */
+  private lastStatusJson = '';
   /** Обложка текущего трека из SMTC. Читается один раз на трек (дорогой PowerShell-вызов). */
   private thumbKey: string | null = null;
   private lastThumbBase64 = '';
@@ -617,20 +620,6 @@ export class AppController {
       return;
     }
     this.lastMedia = media;
-    // Обложку из SMTC читаем только на смене трека: без кэша приходилось бы
-    // кодировать её в base64 в каждом поллинге (лишние секунды CPU и мегабайты IO).
-    const mediaKey = `${media.title}|${media.artist}`;
-    if (mediaKey !== this.thumbKey) {
-      this.thumbKey = mediaKey;
-      this.lastThumbBase64 = '';
-      try {
-        const detailed = await getPlaybackInfoWithTimeout(this.sessionFilter(), RPC_DEFAULTS.MEDIA_TIMEOUT_MS, { thumbnail: true });
-        this.lastThumbBase64 = detailed?.thumbnailBase64 ?? '';
-      } catch (err) {
-        this.logger.warn(`SMTC thumbnail read failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-    media.thumbnailBase64 = this.lastThumbBase64;
 
     // 2. Поиск на Яндексе (обложка, ссылка, альбом) с кэшем 30с.
     //    Фатальные ошибки (регион 451/404, истёкший токен 403, сеть) → успех=False
@@ -658,6 +647,7 @@ export class AppController {
         this.failedSearchAt = Date.now();
         await this.autoRpc.clearPresence();
         this.lastSentAutoPresenceKey = null;
+        await this.ensureThumbnail(media, false);
         this.updateAutoTrack(media, null);
         return;
       }
@@ -672,10 +662,12 @@ export class AppController {
       this.pauseCleared = false;
       await this.autoRpc.clearPresence();
       this.lastSentAutoPresenceKey = null;
+      await this.ensureThumbnail(media, false);
       this.updateAutoTrack(media, null);
       return;
     }
     this.lastSearch = search;
+    await this.ensureThumbnail(media, !!search?.coverUrl);
 
     // 3. Смена трека → лог (в оригинале label-change гейтит только лог;
     //    presence обновляется каждый поллинг, т.к. позиция меняет dict)
@@ -900,6 +892,11 @@ export class AppController {
       if (!data || !data.id || !data.name) return null;
       const iconUrl = data.icon ? `https://cdn.discordapp.com/app-icons/${data.id}/${data.icon}.png` : null;
       this.appInfoCache.set(clientId, { name: data.name, iconUrl, at: Date.now() });
+      // Кэш маленький по смыслу, но список App ID ничем не ограничен — держим не больше 50.
+      if (this.appInfoCache.size > 50) {
+        const oldest = this.appInfoCache.keys().next().value;
+        if (oldest !== undefined) this.appInfoCache.delete(oldest);
+      }
       return { name: data.name, iconUrl };
     } catch {
       return null;
@@ -1074,7 +1071,11 @@ export class AppController {
 
   private pushStatus(): void {
     if (!this.window || this.window.isDestroyed()) return;
-    this.window.webContents.send(EV.rpcStatus, this.rpcStatus());
+    const status = this.rpcStatus();
+    const json = JSON.stringify(status);
+    if (json === this.lastStatusJson) return;
+    this.lastStatusJson = json;
+    this.window.webContents.send(EV.rpcStatus, status);
   }
 
   /** Push флагов режимов. Отправляется из applySettings — любой путь переключения
@@ -1089,6 +1090,9 @@ export class AppController {
 
   private pushLog(line: string): void {
     if (!this.window || this.window.isDestroyed()) return;
+    // Скрытое окно не должно тратить CPU на DOM-лог: буфер логгера и файл всё равно
+    // хранят последние строки, renderer перечитает их при показе.
+    if (!this.window.isVisible()) return;
     this.window.webContents.send(EV.logUpdate, line);
   }
 
@@ -1108,23 +1112,55 @@ export class AppController {
     };
   }
 
+  /** Обложка для UI: SMTC-снимок дорогой (PowerShell + base64), поэтому читается
+   *  только когда Яндекс не дал coverUrl и только при смене трека. */
+  private async ensureThumbnail(media: MediaPlaybackInfo, hasCover: boolean): Promise<void> {
+    const key = `${media.title}|${media.artist}`;
+    if (hasCover) {
+      if (this.thumbKey !== key) {
+        this.thumbKey = key;
+        this.lastThumbBase64 = '';
+      }
+      media.thumbnailBase64 = '';
+      return;
+    }
+    if (key !== this.thumbKey) {
+      this.thumbKey = key;
+      this.lastThumbBase64 = '';
+      try {
+        const detailed = await getPlaybackInfoWithTimeout(this.sessionFilter(), RPC_DEFAULTS.MEDIA_TIMEOUT_MS, { thumbnail: true });
+        this.lastThumbBase64 = detailed?.thumbnailBase64 ?? '';
+      } catch (err) {
+        this.logger.warn(`SMTC thumbnail read failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    media.thumbnailBase64 = this.lastThumbBase64;
+  }
+
   private updateAutoTrack(media: MediaPlaybackInfo | null, search: YandexTrackResult | null, isPausedOverride?: boolean): void {
     if (!this.window || this.window.isDestroyed()) return;
     const track = media ? this.toTrackInfo(media, isPausedOverride) : null;
-    // Позиция в подпись не входит: renderer ведёт таймер сам от якоря, а каждый
-    // поллинг присылать по IPC обложку в base64 бессмысленно.
-    const sig = `${track ? JSON.stringify({ ...track, positionMs: 0 }) : 'null'}|${search ? JSON.stringify(search) : ''}`;
+    // Обложка в base64 может быть сотнями килобайт: в подпись кладём только её
+    // длину и начало, иначе каждый поллинг копировал бы всю строку в JSON.
+    const coverKey = track?.coverArtUrl ? `${track.coverArtUrl.length}:${track.coverArtUrl.slice(0, 24)}` : '';
+    const sig = `${track ? JSON.stringify({ ...track, coverArtUrl: coverKey, positionMs: 0 }) : 'null'}|${search ? JSON.stringify(search) : ''}`;
     if (sig === this.lastTrackSig) return;
     this.lastTrackSig = sig;
+    this.refreshTrayMenu();
+    // Скрытое окно не рисует превью; актуальное состояние оно запросит при показе.
+    if (!this.window.isVisible()) return;
     this.window.webContents.send(EV.trackUpdate, {
       track,
       searchResult: search ? { ...search } : null,
     });
-    this.refreshTrayMenu();
   }
 
   // ── Окно / трей ───────────────────────────────────────────────────────────
-  createWindow(): void {
+  createWindow(forceShow = false): void {
+    if (this.window && !this.window.isDestroyed()) {
+      this.showWindow();
+      return;
+    }
     const appIcon = this.loadAppIcon();
     const win = new BrowserWindow({
       width: 1000,
@@ -1149,22 +1185,34 @@ export class AppController {
     this.lastTrackSig = null;
 
     win.once('ready-to-show', () => {
-      if (!this.settings.startMinimized) win.show();
+      if (forceShow || !this.settings.startMinimized) win.show();
+    });
+
+    win.on('minimize', () => {
+      if (!win.isDestroyed()) win.webContents.send(EV.windowState, false);
+    });
+    win.on('restore', () => {
+      if (!win.isDestroyed()) win.webContents.send(EV.windowState, true);
+    });
+    win.on('show', () => {
+      if (!win.isDestroyed()) win.webContents.send(EV.windowState, true);
     });
 
     win.on('close', (e) => {
       if (this.settings.closeToTray && !this.isQuitting) {
         e.preventDefault();
-        win.hide();
         if (!this.settings.trayHintShown) {
           this.settings.trayHintShown = true;
           this.saveSettings();
           try {
             new Notification({ title: 'YanMusDcRPC', body: this.trayStrings().minimizedHint }).show();
           } catch {
-            // Notification недоступен на некоторых системах — не критично, окно всё равно свернётся.
+            // Notification недоступен на некоторых системах — не критично.
           }
         }
+        // Полное уничтожение окна вместо hide(): трей-режим освобождает память
+        // рендерера и GPU-процесса, оставляя только лёгкий main-процесс.
+        win.destroy();
       }
     });
 
@@ -1177,6 +1225,7 @@ export class AppController {
   }
 
   private createTray(): void {
+    if (this.tray) return;
     this.tray = new Tray(this.createTrayIcon());
     this.tray.setToolTip('YanMusDcRPC');
     this.refreshTrayMenu();
@@ -1323,7 +1372,10 @@ export class AppController {
   }
 
   showWindow(): void {
-    if (!this.window) return;
+    if (!this.window || this.window.isDestroyed()) {
+      this.createWindow(true);
+      return;
+    }
     if (this.window.isMinimized()) this.window.restore();
     this.window.show();
     this.window.focus();
@@ -1349,6 +1401,11 @@ export class AppController {
 
   isShutdownComplete(): boolean {
     return this.shutdownDone;
+  }
+
+  /** Окно закрыто: остаёмся в трее только если так настроено. */
+  shouldKeepInTray(): boolean {
+    return !!this.settings.closeToTray && !this.isQuitting;
   }
 
   /** Логирует неожиданную ошибку верхнего уровня (uncaughtException/unhandledRejection) —
@@ -1510,7 +1567,10 @@ export class AppController {
     this.logger.configure(this.settings.logLevel || 'info', path.join(app.getPath('userData'), 'rpc.log'));
     this.logger.info('YanMusDcRPC started');
     this.registerIpc();
-    this.createWindow();
+    this.createTray();
+    // В трей-режиме окно создаётся лениво при первом открытии: без окна нет
+    // рендерера и GPU-процесса, и idle-потребление падает до одного main-процесса.
+    if (!this.settings.startMinimized) this.createWindow();
     if (this.settings.autoStart) {
       app.setLoginItemSettings({ openAtLogin: true });
     }
@@ -1564,7 +1624,7 @@ if (!gotTheLock) {
   app.whenReady().then(() => controller?.run());
   // Оставляем в трее: не выходим при закрытии окна
   app.on('window-all-closed', () => {
-    /* noop */
+    if (controller && !controller.shouldKeepInTray()) app.quit();
   });
   app.on('before-quit', (e) => {
     if (!controller || controller.isShutdownComplete()) return;

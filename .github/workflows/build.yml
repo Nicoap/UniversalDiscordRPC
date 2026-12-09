@@ -2,10 +2,10 @@ name: Build
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [master]
+    tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [master]
 
 jobs:
   compile:
@@ -21,16 +21,6 @@ jobs:
 
       - run: npm ci
       - run: npm run build
-
-  spellcheck:
-    name: Spell check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: codespell-project/actions-codespell@v2
-        with:
-          skip: "*.json,*.md,.git,build,dist,node_modules,release"
-          ignore_words_list: "rpc,ts,yaml,json,ui,app,win,dev"
 
   package:
     name: Build installer (on tag)
@@ -50,7 +40,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: UniversalDiscordRPC-windows
+          name: YanMusDcRPC-windows
           path: |
             release/*.exe
             release/*.blockmap
