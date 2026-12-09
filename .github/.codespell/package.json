@@ -1,0 +1,4 @@
+{
+  "ignoreWords": ["rpc", "ts", "yaml", "json", "ui", "app", "win", "dev"],
+  "skip": ["*.md", "*.txt"]
+}

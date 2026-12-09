@@ -1,0 +1,40 @@
+{
+  "name": "yanmusdcrpc",
+  "version": "1.1.0",
+  "description": "YanMusDcRPC — Discord Rich Presence для Яндекс.Музыки с поддержкой ручного RPC",
+  "main": "dist/main.js",
+  "author": "Nicoap",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nicoap/YanMusDcRPC.git"
+  },
+  "homepage": "https://github.com/nicoap/YanMusDcRPC#readme",
+  "bugs": {
+    "url": "https://github.com/nicoap/YanMusDcRPC/issues"
+  },
+  "keywords": [
+    "discord",
+    "discord-rpc",
+    "rich-presence",
+    "yandex-music",
+    "electron",
+    "typescript"
+  ],
+  "scripts": {
+    "build": "tsc && node scripts/copy-renderer.js",
+    "start": "electron dist/main.js",
+    "dev": "electron dist/main.js",
+    "test": "npm run build && node --test tests/",
+    "dist": "npm run build && electron-builder"
+  },
+  "dependencies": {
+    "discord-rpc": "^4.0.1",
+    "electron-updater": "^6.8.9"
+  },
+  "devDependencies": {
+    "electron": "^27.0.0",
+    "electron-builder": "^26.15.3",
+    "typescript": "^5.3.0"
+  }
+}

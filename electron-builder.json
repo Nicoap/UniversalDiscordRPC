@@ -1,0 +1,32 @@
+{
+  "appId": "io.github.nicoap.yanmusdcrpc",
+  "productName": "YanMusDcRPC",
+  "copyright": "Copyright © Nicoap",
+  "files": [
+    "dist/**/*",
+    "package.json",
+    "assets/*"
+  ],
+  "extraResources": [
+    { "from": "assets", "to": "assets" }
+  ],
+  "asar": true,
+  "nsis": {
+    "allowToChangeInstallationDirectory": true,
+    "oneClick": false,
+    "perMachine": false
+  },
+  "directories": {
+    "output": "release"
+  },
+  "publish": [
+    { "provider": "github", "owner": "nicoap", "repo": "YanMusDcRPC" }
+  ],
+  "win": {
+    "icon": "assets/icon.png",
+    "target": [
+      "nsis",
+      "portable"
+    ]
+  }
+}
