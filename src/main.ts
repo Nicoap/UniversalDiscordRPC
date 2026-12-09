@@ -36,6 +36,7 @@ import {
   TRAY_STRINGS,
 } from './config';
 import { MANUAL_DISCORD_APP_ID } from './secrets';
+import { DiscordAppCatalog } from './discordApps';
 
 // Стабильный каталог данных, не зависящий от способа запуска:
 //   dev  — `electron dist/main.js` дал бы userData = %APPDATA%\Electron
@@ -105,6 +106,7 @@ const CH = {
   yaTokenStatus: 'ya:token-status',
   yaClearToken: 'ya:clear-token',
   manualAppInfo: 'manual:app-info',
+  manualSearchApps: 'manual:search-apps',
   statusGet: 'status:get',
   statusTrack: 'status:track',
   sessionsList: 'sessions:list',
@@ -261,6 +263,7 @@ export class AppController {
    *  превью в ручном режиме (незаполненные поля подтягивают имя/иконку приложения) —
    *  не влияет на то, что реально отправляется в Discord. */
   private readonly appInfoCache = new Map<string, { name: string; iconUrl: string | null; at: number }>();
+  private readonly appCatalog = new DiscordAppCatalog(path.join(app.getPath('userData'), 'discord-apps.json'));
   private static readonly APP_INFO_MAX_AGE_MS = 60 * 60_000;
 
   private window: BrowserWindow | null = null;
@@ -1426,6 +1429,11 @@ export class AppController {
       const id = /^\d{15,25}$/.test(custom) ? custom : MANUAL_DISCORD_APP_ID;
       const info = await this.fetchDiscordAppInfo(id).catch(() => null);
       return { clientId: id, name: info?.name || null, iconUrl: info?.iconUrl || null };
+    });
+
+    ipcMain.handle(CH.manualSearchApps, async (_ev, query?: string) => {
+      const q = typeof query === 'string' ? query : '';
+      return this.appCatalog.search(q, 8).catch(() => []);
     });
 
     ipcMain.handle(CH.statusGet, async () => this.rpcStatus());

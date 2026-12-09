@@ -138,6 +138,9 @@ const I18N_RU = {
     buttonsUrlError: 'Ссылка должна начинаться с http:// или https://',
     partyMaxError: 'Максимум не может быть меньше текущего размера',
     fallbackHint: 'Подставлено из Discord-приложения',
+    appSearch: 'Найти приложение',
+    appSearchPh: 'Название игры или приложения',
+    appSearchEmpty: 'Ничего не найдено',
   },
   manualPresets: {
     cardTitle: 'Пресеты',
@@ -153,7 +156,10 @@ const I18N_RU = {
     importPh: 'Вставьте код',
     importBtn: 'Импортировать',
     shareHint: 'Кнопка «Поделиться» копирует код пресета в буфер обмена.',
-    limitHint: 'До 10 пресетов, сохраняется текущее содержимое формы.',
+    limitHint: 'До 10 пресетов. Пресет с тем же названием будет перезаписан.',
+    searchPh: 'Поиск по названию',
+    update: 'Перезаписать',
+    emptySearch: 'Ничего не найдено',
   },
   logs: { cardTitle: 'Журнал', open: 'Открыть файл', clear: 'Очистить вид', empty: 'Журнал пуст', loading: 'Загрузка…' },
   settings: {
@@ -178,9 +184,9 @@ const I18N_RU = {
     cleared: 'Активность очищена',
     fieldsCleared: 'Поля сброшены',
     presetSaved: 'Пресет сохранён',
+    presetUpdated: 'Пресет обновлён',
     presetDeleted: 'Пресет удалён',
-    presetApplied: 'Пресет применён',
-    presetLimit: 'Достигнут лимит пресетов',
+    presetApplied: 'Пресет применён',    presetLimit: 'Достигнут лимит пресетов',
     presetNameRequired: 'Введите название пресета',
     presetImported: 'Пресет импортирован',
     presetImportEmpty: 'Введите код пресета',
@@ -305,6 +311,9 @@ const I18N_EN = {
     buttonsUrlError: 'Link must start with http:// or https://',
     partyMaxError: 'Max size cannot be less than the current size',
     fallbackHint: 'Taken from the Discord application',
+    appSearch: 'Find application',
+    appSearchPh: 'Game or application name',
+    appSearchEmpty: 'Nothing found',
   },
   manualPresets: {
     cardTitle: 'Presets',
@@ -320,7 +329,10 @@ const I18N_EN = {
     importPh: 'Paste a code',
     importBtn: 'Import',
     shareHint: 'The “Share” button copies the preset code to the clipboard.',
-    limitHint: 'Up to 10 presets, the current form is saved.',
+    limitHint: 'Up to 10 presets. A preset with the same name is overwritten.',
+    searchPh: 'Search by name',
+    update: 'Overwrite',
+    emptySearch: 'Nothing found',
   },
   logs: { cardTitle: 'Log', open: 'Open file', clear: 'Clear view', empty: 'Log is empty', loading: 'Loading…' },
   settings: {
@@ -345,6 +357,7 @@ const I18N_EN = {
     cleared: 'Activity cleared',
     fieldsCleared: 'Fields reset',
     presetSaved: 'Preset saved',
+    presetUpdated: 'Preset updated',
     presetDeleted: 'Preset deleted',
     presetApplied: 'Preset applied',
     presetLimit: 'Preset limit reached',
@@ -623,6 +636,7 @@ function clearManualForm() {
     manualInstance: false,
   });
   clearAllManualFieldErrors();
+  activePresetName = null;
   renderManualPreview();
 }
 
@@ -736,8 +750,111 @@ function validateManualForm() {
   return { ok: !firstId, firstId };
 }
 
+// ── Поиск приложения Discord по названию ───────────────────────────────
+let appSearchTimer = null;
+let appSearchSeq = 0;
+
+function hideAppResults() {
+  const box = $('man-app-results');
+  if (!box) return;
+  box.hidden = true;
+  box.innerHTML = '';
+}
+
+function renderAppResults(list) {
+  const box = $('man-app-results');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!list.length) {
+    const empty = document.createElement('div');
+    empty.className = 'app-result-empty';
+    empty.textContent = t('manual.appSearchEmpty');
+    box.appendChild(empty);
+  } else {
+    list.forEach((app) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'app-result';
+
+      const icon = document.createElement('span');
+      icon.className = 'app-result-icon';
+      icon.innerHTML = previewIconHtml(app.iconUrl, 'gamepad');
+
+      const name = document.createElement('span');
+      name.className = 'app-result-name';
+      name.textContent = app.name;
+
+      const id = document.createElement('span');
+      id.className = 'app-result-id';
+      id.textContent = app.id;
+
+      btn.append(icon, name, id);
+      btn.addEventListener('click', () => applyAppChoice(app));
+      box.appendChild(btn);
+    });
+  }
+  box.hidden = false;
+}
+
+function applyAppChoice(app) {
+  $('man-discord-app-id').value = app.id;
+  $('man-app-name').value = app.name || '';
+  $('man-app-search').value = app.name || '';
+  clearFieldError('man-discord-app-id');
+  updatePaneBadges();
+  renderManualPreview();
+  hideAppResults();
+  clearTimeout(appSearchTimer);
+  appSearchSeq += 1;
+}
+
+function setupAppSearch() {
+  const input = $('man-app-search');
+  const box = $('man-app-results');
+  if (!input || !box) return;
+
+  input.addEventListener('input', () => {
+    clearTimeout(appSearchTimer);
+    const query = input.value.trim();
+    if (query.length < 2) {
+      hideAppResults();
+      return;
+    }
+    appSearchTimer = setTimeout(async () => {
+      const seq = ++appSearchSeq;
+      try {
+        const list = await api.manual.searchApps(query);
+        if (seq !== appSearchSeq) return;
+        renderAppResults(Array.isArray(list) ? list : []);
+      } catch {
+        hideAppResults();
+      }
+    }, 220);
+  });
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      hideAppResults();
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const first = box.querySelector('.app-result');
+      if (first instanceof HTMLElement) first.click();
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!(event.target instanceof Node)) return;
+    if (event.target === input || box.contains(event.target)) return;
+    hideAppResults();
+  });
+}
+setupAppSearch();
+
 // ── Пресеты ────────────────────────────────────────────────────────────
 let manualPresets = [];
+let activePresetName = null;
 const MANUAL_PRESET_MAX = 10;
 
 const manualAppInfoCache = new Map();
@@ -807,22 +924,29 @@ function renderPresets() {
   if (!list) return;
   list.innerHTML = '';
 
-  if (!manualPresets.length) {
+  const searchEl = $('preset-search');
+  const query = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  const visible = manualPresets
+    .map((preset, index) => ({ preset, index }))
+    .filter(({ preset }) => !query || (preset.name || '').toLowerCase().includes(query));
+
+  if (!visible.length) {
     const empty = document.createElement('div');
     empty.className = 'preset-empty';
-    empty.textContent = t('manualPresets.empty');
+    empty.textContent = manualPresets.length ? t('manualPresets.emptySearch') : t('manualPresets.empty');
     list.appendChild(empty);
     return;
   }
 
-  manualPresets.forEach((preset, index) => {
+  visible.forEach(({ preset, index }, order) => {
     const snap = preset.snapshot || {};
     const info = peekManualAppInfo(snap.manualAppId);
     const type = Number(snap.manualActivityType) || 0;
 
     const row = document.createElement('div');
     row.className = 'preset-item';
-    row.style.setProperty('--i', String(index));
+    row.style.setProperty('--i', String(order));
+    row.classList.toggle('is-active', preset.name === activePresetName);
 
     const top = document.createElement('div');
     top.className = 'preset-top';
@@ -853,9 +977,26 @@ function renderPresets() {
       fillManualForm(preset.snapshot || {});
       clearAllManualFieldErrors();
       activatePane('basic');
+      activePresetName = preset.name || null;
+      $('preset-name').value = preset.name || '';
       renderManualPreview();
+      renderPresets();
       closeDrawer();
       toast(t('toast.presetApplied'));
+    });
+
+    const updateBtn = document.createElement('button');
+    updateBtn.className = 'btn secondary small';
+    updateBtn.innerHTML = ic('refresh', 13);
+    updateBtn.title = t('manualPresets.update');
+    updateBtn.setAttribute('aria-label', (preset.name || '') + ' — ' + t('manualPresets.update'));
+    updateBtn.addEventListener('click', async () => {
+      manualPresets[index] = { name: preset.name, snapshot: collectManualSnapshot() };
+      await api.settings.save({ manualPresets });
+      activePresetName = preset.name || null;
+      $('preset-name').value = preset.name || '';
+      renderPresets();
+      toast(t('toast.presetUpdated'));
     });
 
     const shareBtn = document.createElement('button');
@@ -878,12 +1019,13 @@ function renderPresets() {
     delBtn.setAttribute('aria-label', (preset.name || '') + ' — ' + t('manualPresets.delete'));
     delBtn.addEventListener('click', async () => {
       manualPresets.splice(index, 1);
+      if (preset.name === activePresetName) activePresetName = null;
       await api.settings.save({ manualPresets });
       renderPresets();
       toast(t('toast.presetDeleted'));
     });
 
-    actions.append(applyBtn, shareBtn, delBtn);
+    actions.append(applyBtn, updateBtn, shareBtn, delBtn);
     row.append(top, actions);
     top.append(icon, meta);
     list.appendChild(row);
@@ -926,13 +1068,27 @@ document.addEventListener('keydown', (e) => {
 $('preset-save').addEventListener('click', async () => {
   const name = $('preset-name').value.trim();
   if (!name) { toast(t('toast.presetNameRequired'), true); return; }
+  const snapshot = collectManualSnapshot();
+  const existing = manualPresets.findIndex((p) => (p.name || '').toLowerCase() === name.toLowerCase());
+  if (existing >= 0) {
+    manualPresets[existing] = { name: manualPresets[existing].name || name, snapshot };
+    await api.settings.save({ manualPresets });
+    activePresetName = manualPresets[existing].name || name;
+    renderPresets();
+    toast(t('toast.presetUpdated'));
+    return;
+  }
   if (manualPresets.length >= MANUAL_PRESET_MAX) { toast(t('toast.presetLimit'), true); return; }
-  manualPresets.push({ name, snapshot: collectManualSnapshot() });
+  manualPresets.push({ name, snapshot });
   await api.settings.save({ manualPresets });
+  activePresetName = name;
   $('preset-name').value = '';
   renderPresets();
   toast(t('toast.presetSaved'));
 });
+
+const presetSearchEl = $('preset-search');
+if (presetSearchEl) presetSearchEl.addEventListener('input', () => renderPresets());
 
 $('preset-import-btn').addEventListener('click', async () => {
   const code = $('preset-import-code').value.trim();
@@ -1031,29 +1187,38 @@ function renderAutoPreview(data) {
   const title = search?.title || track.title || '—';
   const artist = search?.artists?.[0] || track.artist || '—';
   const album = search?.albumTitle || track.album || '';
-  const sub = album && album !== title ? artist + ' — ' + album : artist;
   const cover = search?.coverUrl || (track.coverArtUrl ? 'data:image/png;base64,' + track.coverArtUrl : '');
   const typeText = t('type.listening');
+  const headerName = artist && artist !== title ? title + ' — ' + artist : title;
 
   let buttonsHtml = '';
   if ($('auto-button-mode').value !== 'none' && search?.trackUrl) {
     buttonsHtml = previewButtonsHtml([{ label: t('auto.listenOn'), url: search.trackUrl }]);
   }
 
-  const sig = [title, artist, sub, cover.slice(0, 48) + cover.length, buttonsHtml, typeText, track.isPaused ? 1 : 0].join('\u0000');
+  const sig = [headerName, title, artist, album, cover.slice(0, 48) + cover.length, buttonsHtml, typeText, track.isPaused ? 1 : 0].join('\u0000');
   if (sig !== previewLastSig) {
     previewLastSig = sig;
     wrap.innerHTML =
-      '<div class="activity-main">' +
+      '<div class="dc-head">' +
+      '<span class="dc-type">' + typeText + '</span>' +
+      '<span class="dc-name">' + escapeHtml(headerName) + '</span>' +
+      '<div class="dc-wave" aria-hidden="true">' + soundwaveHtml() + '</div>' +
+      '</div>' +
+      '<div class="dc-body">' +
       '<div class="a-icon">' + previewIconHtml(cover, 'music') +
       '<span class="a-badge">' + ic('music', 14) + '</span>' +
       '</div>' +
-      '<div class="a-body">' +
-      '<div class="a-eyebrow">' + typeText + '</div>' +
+      '<div class="dc-info">' +
       '<div class="a-title">' + escapeHtml(title) + '</div>' +
-      '<div class="a-sub">' + escapeHtml(sub) + '</div>' +
-      '<div class="a-timer">' + (track.isPaused ? ic('pause', 12) : ic('play', 12)) + '<span></span></div>' +
-      '</div>' + soundwaveHtml() +
+      '<div class="a-sub">' + escapeHtml(artist) + '</div>' +
+      (album && album !== title ? '<div class="a-album">' + escapeHtml(album) + '</div>' : '') +
+      '<div class="dc-progress">' +
+      '<span class="dc-elapsed"></span>' +
+      '<span class="dc-bar"><i></i></span>' +
+      '<span class="dc-total"></span>' +
+      '</div>' +
+      '</div>' +
       '</div>' + buttonsHtml;
     setSoundwavePaused(track.isPaused);
   }
@@ -1063,14 +1228,18 @@ function renderAutoPreview(data) {
 }
 
 function updateAutoTimerText() {
-  const el = document.querySelector('#auto-preview .a-timer span');
-  if (!el || !previewTickData || !previewTickData.track) return;
+  const elapsedEl = document.querySelector('#auto-preview .dc-elapsed');
+  const totalEl = document.querySelector('#auto-preview .dc-total');
+  const fill = document.querySelector('#auto-preview .dc-bar i');
+  const progress = document.querySelector('#auto-preview .dc-progress');
+  if (!elapsedEl || !previewTickData || !previewTickData.track) return;
   const tr = previewTickData.track;
   const durMs = Math.max(0, tr.durationMs || previewTickData.searchResult?.durationMs || 0);
   const elapsedMs = computePreviewElapsedMs(tr);
-  el.textContent =
-    (tr.isPaused ? t('auto.pausedOn') : '') +
-    fmtClock(elapsedMs / 1000) + ' / ' + fmtClock(durMs / 1000);
+  elapsedEl.textContent = (tr.isPaused ? t('auto.pausedOn') : '') + fmtClock(elapsedMs / 1000);
+  if (totalEl) totalEl.textContent = fmtClock(durMs / 1000);
+  if (progress) progress.style.display = durMs > 0 ? '' : 'none';
+  if (fill) fill.style.width = durMs > 0 ? Math.min(100, (elapsedMs / durMs) * 100).toFixed(2) + '%' : '0%';
 }
 
 // Тикер: позиция в SMTC приходит редко, между опросами досчитываем по Date.now()
@@ -1198,18 +1367,21 @@ function buildActivityPreviewHtml(s, appInfo) {
   const usingFallbackIcon = !large && !small && !!fallbackIcon;
 
   const badgeHtml = /^https?:|^data:/.test(small) ? '<span class="a-badge">' + previewIconHtml(small, 'gamepad') + '</span>' : '';
+  const largeText = (s.manualLargeImageText || '').trim();
 
   return (
-    '<div class="activity-main">' +
-    '<div class="a-icon">' + previewIconHtml(iconSrc, type === 2 ? 'music' : 'gamepad') + badgeHtml + '</div>' +
-    '<div class="a-body">' +
-    '<div class="a-eyebrow">' + escapeHtml(typeLabel(type)) +
+    '<div class="dc-head">' +
+    '<span class="dc-type">' + escapeHtml(typeLabel(type)) + '</span>' +
     (effectiveAppName
-      ? ' <span class="a-eyebrow-app' + (usingFallbackName ? ' is-fallback' : '') + '">' + escapeHtml(effectiveAppName) + '</span>'
+      ? '<span class="dc-name a-eyebrow-app' + (usingFallbackName ? ' is-fallback' : '') + '">' + escapeHtml(effectiveAppName) + '</span>'
       : '') +
     '</div>' +
+    '<div class="dc-body">' +
+    '<div class="a-icon">' + previewIconHtml(iconSrc, type === 2 ? 'music' : 'gamepad') + badgeHtml + '</div>' +
+    '<div class="dc-info">' +
     '<div class="a-title">' + escapeHtml(details || t('manual.emptyTitle')) + '</div>' +
     (state ? '<div class="a-sub">' + escapeHtml(state) + '</div>' : '') +
+    (largeText ? '<div class="a-album">' + escapeHtml(largeText) + '</div>' : '') +
     (timer ? '<div class="a-timer">' + ic('play', 12) + '<span>' + escapeHtml(timer) + '</span></div>' : '') +
     (party ? '<div class="a-party">' + escapeHtml(party) + '</div>' : '') +
     '</div>' +
@@ -1232,7 +1404,7 @@ function drawManualStatus(running) {
   if (btn) {
     btn.innerHTML = ic(running ? 'stop' : 'play', 14, true) +
       '<span>' + (running ? t('manual.stopBtn') : t('manual.startBtn')) + '</span>';
-    btn.classList.toggle('secondary', !!running);
+    btn.classList.toggle('is-stop', !!running);
   }
 }
 
@@ -1355,7 +1527,7 @@ function drawAutoStatus(running) {
   if (btn) {
     btn.innerHTML = ic(running ? 'stop' : 'play', 14, true) +
       '<span>' + (running ? t('auto.stopBtn') : t('auto.startBtn')) + '</span>';
-    btn.classList.toggle('secondary', !!running);
+    btn.classList.toggle('is-stop', !!running);
   }
 }
 

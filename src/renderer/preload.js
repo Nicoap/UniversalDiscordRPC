@@ -53,6 +53,7 @@ const api = {
     clear: () => ipcRenderer.invoke('manual:clear'),
     stop: () => ipcRenderer.invoke('manual:stop'),
     appInfo: (appId) => ipcRenderer.invoke('manual:app-info', appId),
+    searchApps: (query) => ipcRenderer.invoke('manual:search-apps', query),
   },
 
   // ── Приложение ───────────────────────────────────────────────
