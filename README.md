@@ -1,4 +1,4 @@
-# Universal Discord RPC
+# YanMusDcRPC
 
 Приложение для Windows, которое показывает в Discord, что вы слушаете в Яндекс Музыке, и позволяет собрать собственную Rich Presence активность вручную.
 

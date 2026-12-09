@@ -67,6 +67,7 @@ export class RpcManager {
   private loopPromise: Promise<void> | null = null;
   private disconnectResolver: (() => void) | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private destroyPromise: Promise<void> | null = null;
 
   /** Последняя применённая активность: переотправляется после реконнекта */
   private lastPresence: RPCPresence | null = null;
@@ -102,19 +103,21 @@ export class RpcManager {
 
   // ── Запуск и остановка ──
   start(clientId?: string): void {
-    if (this._shouldRun) {
-      if (!clientId || clientId === this._clientId) return;
-      void this.stop().then(() => this.start(clientId));
+    const idChanged = !!clientId && clientId !== this._clientId;
+    if (clientId) this._clientId = clientId;
+    if (!this._shouldRun) {
+      this._shouldRun = true;
+      this.kick();
       return;
     }
-    if (clientId) this._clientId = clientId;
-    this._shouldRun = true;
+    if (!idChanged) return;
+    // Новый clientId: рвём текущий транспорт, цикл сам переподключится с новым ID.
+    this.handleBreak('client id changed');
     this.kick();
   }
 
   async stop(): Promise<void> {
     this._shouldRun = false;
-    this.lastPresence = null;
     this.stopHeartbeat();
     this.signalDisconnect();
     const client = this.client;
@@ -131,8 +134,10 @@ export class RpcManager {
     }
     this.setConnected(false);
     const loop = this.loopPromise;
-    this.loopPromise = null;
-    if (loop) await withTimeout(loop, DESTROY_TIMEOUT_MS, 'loop stop timeout').catch(() => null);
+    if (loop) {
+      await withTimeout(loop, DESTROY_TIMEOUT_MS, 'loop stop timeout').catch(() => null);
+      if (this.loopPromise === loop) this.loopPromise = null;
+    }
   }
 
   // ── Цикл подключения ──
@@ -148,11 +153,19 @@ export class RpcManager {
     while (this._shouldRun) {
       let candidate: Client | null = null;
       try {
+        // Старый транспорт должен закрыться до нового: decode-буфер в discord-rpc общий на модуль.
+        if (this.destroyPromise) await this.destroyPromise;
+        const loginId = this._clientId;
         candidate = this.createClient();
-        await withTimeout(candidate.login({ clientId: this._clientId }), LOGIN_TIMEOUT_MS, 'login timeout');
+        await withTimeout(candidate.login({ clientId: loginId }), LOGIN_TIMEOUT_MS, 'login timeout');
         if (!this._shouldRun) {
           void this.safeDestroy(candidate);
           return;
+        }
+        if (this._clientId !== loginId) {
+          await this.safeDestroy(candidate);
+          candidate = null;
+          continue;
         }
         this.attachClient(candidate);
         this.client = candidate;
@@ -204,7 +217,13 @@ export class RpcManager {
     this.stopHeartbeat();
     const client = this.client;
     this.client = null;
-    if (client) void this.safeDestroy(client);
+    if (client) {
+      const pending = this.safeDestroy(client);
+      this.destroyPromise = pending;
+      void pending.finally(() => {
+        if (this.destroyPromise === pending) this.destroyPromise = null;
+      });
+    }
     this.signalDisconnect();
   }
 

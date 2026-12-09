@@ -73,7 +73,7 @@ export const LANG_STRINGS = {
 // это системное меню, а не кнопки в активности Discord.
 export const TRAY_STRINGS = {
   en: {
-    open: 'Open Universal Discord RPC',
+    open: 'Open YanMusDcRPC',
     autoMode: 'Yandex Music',
     manualRpc: 'Manual RPC',
     clearActivity: 'Clear activity',
@@ -83,7 +83,7 @@ export const TRAY_STRINGS = {
     minimizedHint: 'Still running in the tray. Click the tray icon to open it again.',
   },
   ru: {
-    open: 'Открыть Universal Discord RPC',
+    open: 'Открыть YanMusDcRPC',
     autoMode: 'Яндекс Музыка',
     manualRpc: 'Ручной RPC',
     clearActivity: 'Очистить активность',

@@ -73,7 +73,7 @@ const I18N_RU = {
     empty: 'Трек не обнаружен. Включите музыку в Яндекс Музыке.',
     clearActivity: 'Очистить активность',
     oauth: 'Аккаунт Яндекс Музыки',
-    oauthHint: 'Нужен для обложек и точных названий треков. Без входа активность строится по данным медиа-сессии.',
+    oauthHint: 'Нужен для обложек и точных названий треков, а также для Яндекса вне РФ или без VPN. Вход проходит в браузере, токен хранится зашифрованным.',
     login: 'Войти',
     clearToken: 'Выйти',
     listenOn: 'Слушать на Яндекс Музыке',
@@ -240,7 +240,7 @@ const I18N_EN = {
     empty: 'No track found. Start playback in Yandex Music.',
     clearActivity: 'Clear activity',
     oauth: 'Yandex Music account',
-    oauthHint: 'Used for covers and exact track titles. Without sign-in the activity uses media session data only.',
+    oauthHint: 'Used for covers and exact track titles, and required for Yandex outside Russia or without a VPN. Sign-in opens in the browser; the token is stored encrypted.',
     login: 'Sign in',
     clearToken: 'Sign out',
     listenOn: 'Listen on Yandex Music',
@@ -418,6 +418,7 @@ function applyLanguage(lang) {
   }
   syncLanguageDynamic();
   renderPresets();
+  syncTabPill();
 }
 
 function syncLanguageDynamic() {
@@ -454,8 +455,26 @@ function renderStatus(st) {
   else setStatus('disconnected', t('status.disconnected'));
 }
 
+async function refreshStatus() {
+  try {
+    const st = await api.status.get();
+    if (JSON.stringify(st) !== JSON.stringify(lastStatus)) renderStatus(st);
+  } catch {
+    /* следующий опрос обновит статус */
+  }
+}
+
 // ── Вкладки ────────────────────────────────────────────────────────────
 const tabList = Array.from(document.querySelectorAll('.tab'));
+
+function syncTabPill() {
+  const nav = document.querySelector('.tabs');
+  const pill = nav && nav.querySelector('.tab-pill');
+  const active = nav && nav.querySelector('.tab.active');
+  if (!pill || !active) return;
+  pill.style.width = active.offsetWidth + 'px';
+  pill.style.transform = 'translateX(' + active.offsetLeft + 'px)';
+}
 
 function activateTab(tab, moveFocus = false) {
   tabList.forEach((item) => {
@@ -466,10 +485,12 @@ function activateTab(tab, moveFocus = false) {
   });
   document.querySelectorAll('.section').forEach((section) => section.classList.remove('active'));
   $('tab-' + tab.dataset.tab).classList.add('active');
+  syncTabPill();
   if (moveFocus) tab.focus();
 }
 
 tabList.forEach((tab) => tab.addEventListener('click', () => activateTab(tab)));
+window.addEventListener('resize', syncTabPill);
 
 document.querySelector('.tabs').addEventListener('keydown', (e) => {
   const idx = tabList.indexOf(document.activeElement);
@@ -801,6 +822,7 @@ function renderPresets() {
 
     const row = document.createElement('div');
     row.className = 'preset-item';
+    row.style.setProperty('--i', String(index));
 
     const top = document.createElement('div');
     top.className = 'preset-top';
@@ -969,7 +991,7 @@ function previewIconHtml(src, fallback) {
 }
 
 function soundwaveHtml() {
-  const N = 26;
+  const N = 18;
   let html = '';
   for (let i = 0; i < N; i += 1) {
     const h = 0.35 + 0.55 * Math.abs(Math.sin(i * 0.62) * Math.cos(i * 0.31));
@@ -1472,6 +1494,11 @@ function renderYaAccount(account, hasToken, decryptFailed) {
   const nameEl = $('ya-account-name');
   const loginEl = $('ya-account-login');
   card.classList.toggle('is-empty', !hasToken);
+  // В карточке всегда одна актуальная кнопка: «Войти» без токена, «Выйти» с токеном.
+  const loginBtn = $('ya-login');
+  const clearBtn = $('ya-clear');
+  if (loginBtn) loginBtn.hidden = !!hasToken;
+  if (clearBtn) clearBtn.hidden = !hasToken;
 
   if (!hasToken) {
     if (avatarEl) avatarEl.innerHTML = ic('user', 16);
@@ -1529,8 +1556,12 @@ $('log-clear-view').addEventListener('click', () => {
     refreshTokenStatus();
     renderStatus(await api.status.get());
     drawTrackCard(await api.status.track());
+    syncTabPill();
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncTabPill).catch(() => {});
 
     api.status.onUpdate(renderStatus);
+    // Страховка от потерянного события статуса: раз в 8 секунд сверяем состояние.
+    setInterval(refreshStatus, 8000);
     api.auto.onTrackUpdate(drawTrackCard);
     api.settings.onUpdate((flags) => {
       if (!flags) return;

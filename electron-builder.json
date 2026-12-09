@@ -1,6 +1,6 @@
 {
-  "appId": "io.github.nicoap.universaldiscordrpc",
-  "productName": "Universal Discord RPC",
+  "appId": "io.github.nicoap.yanmusdcrpc",
+  "productName": "YanMusDcRPC",
   "copyright": "Copyright © Nicoap",
   "files": [
     "dist/**/*",

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Universal Discord RPC</title>
+  <title>YanMusDcRPC</title>
   <style>
     /* ---------- Tokens ---------- */
     :root {
@@ -330,15 +330,6 @@
     .badge.on { color: var(--success); border-color: rgba(79, 180, 119, 0.45); background: rgba(79, 180, 119, 0.08); }
 
     /* ---------- Auto tab ---------- */
-    .auto-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
-      gap: 14px;
-      height: 100%;
-      min-height: 0;
-    }
-    .auto-grid > .card { overflow: hidden; }
-
     .empty-state {
       flex: 1 1 auto;
       display: flex;
@@ -378,7 +369,7 @@
       color: var(--muted);
       overflow: hidden;
     }
-    .account-body { min-width: 0; }
+    .account-body { min-width: 0; flex: 1 1 auto; }
     .account-name {
       font-size: 12.5px;
       font-weight: 600;
@@ -405,7 +396,6 @@
       flex-direction: column;
       min-height: 0;
     }
-    .activity-lg { flex: 1 1 auto; }
     .activity-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
     .a-icon {
       position: relative;
@@ -414,15 +404,15 @@
       flex: 0 0 auto;
       border-radius: 8px;
       background: var(--panel-2);
-      overflow: hidden;
     }
-    .a-icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .a-icon img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 8px; }
     .a-icon .a-placeholder {
       width: 100%;
       height: 100%;
       display: grid;
       place-items: center;
       color: var(--muted);
+      border-radius: 8px;
     }
     .a-badge {
       position: absolute;
@@ -519,14 +509,6 @@
     @keyframes swBounce { from { transform: scaleY(0.28); } to { transform: scaleY(1); } }
 
     /* ---------- Manual tab ---------- */
-    .manual-layout {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 330px;
-      gap: 14px;
-      height: 100%;
-      min-height: 0;
-    }
-    .manual-layout > * { min-height: 0; min-width: 0; }
     .manual-card { overflow: hidden; }
     .manual-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
     .manual-head h2 { font-size: 13px; font-weight: 600; }
@@ -584,12 +566,6 @@
       flex-wrap: nowrap;
     }
     .manual-actions .btn { padding: 7px 10px; }
-
-    .manual-side { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-    .side-preview { flex: 1 1 auto; overflow: hidden; }
-    .side-preview #manual-preview { flex: 1 1 auto; overflow: auto; }
-    .side-presets { flex: 0 0 auto; }
-    .side-presets h2 { margin: 0; }
 
     /* ---------- Settings ---------- */
     .settings-grid {
@@ -751,7 +727,6 @@
 
     /* ---------- Responsive ---------- */
     @media (max-width: 980px) {
-      .manual-layout { grid-template-columns: minmax(0, 1fr) 290px; }
       .settings-grid { grid-template-columns: 1fr; }
     }
     @media (max-height: 700px) {
@@ -767,6 +742,118 @@
       *, *::before, *::after { animation: none !important; transition: none !important; }
       .drawer { transition: none; }
     }
+
+    /* ---------- Polish: contrast, controls, layout ---------- */
+    :root { --muted: #b6aecb; --border: #4a4166; }
+    .field > label, .setting-title { color: #d8d2e7; }
+    .hint, .field-hint, .setting-hint { color: var(--muted); }
+    select option { background: #2e2745; color: #f5f1e8; }
+    input::placeholder, textarea::placeholder { color: #91879f; }
+
+    /* Переключатели вместо нативных чекбоксов */
+    input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 36px;
+      height: 20px;
+      margin: 0;
+      flex: 0 0 auto;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.28);
+      position: relative;
+      cursor: pointer;
+      transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
+    }
+    input[type="checkbox"]::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #8f86a8;
+      transition: transform 0.2s cubic-bezier(0.34, 1.4, 0.64, 1), background 0.18s var(--ease);
+    }
+    input[type="checkbox"]:checked { background: var(--accent-soft); border-color: var(--accent); }
+    input[type="checkbox"]:checked::after { transform: translateX(16px); background: var(--accent); }
+    input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .check { display: inline-flex; align-items: center; gap: 9px; }
+
+    /* Цветной статус */
+    .status-pill.connected { border-color: rgba(79, 180, 119, 0.5); background: rgba(79, 180, 119, 0.12); color: #b7e8ca; }
+    .status-pill.connected .dot { background: var(--success); box-shadow: 0 0 0 3px rgba(79, 180, 119, 0.18); animation: none; }
+    .status-pill.connecting { border-color: rgba(231, 179, 92, 0.5); background: rgba(231, 179, 92, 0.1); color: #f0d3a0; }
+    .status-pill.connecting .dot { background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+    .status-pill.disconnected { border-color: rgba(224, 91, 75, 0.4); background: rgba(224, 91, 75, 0.08); color: #e6b3ac; }
+    .status-pill.disconnected .dot { background: var(--danger); }
+
+    /* Эластичный индикатор вкладок */
+    .tabs { position: relative; }
+    .tabs .tab { border-bottom: 0; }
+    .tabs .tab:hover { color: var(--text); }
+    .tab-pill {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      width: 0;
+      height: 3px;
+      border-radius: 999px;
+      background: var(--accent);
+      pointer-events: none;
+      transition: transform 0.36s cubic-bezier(0.34, 1.45, 0.64, 1), width 0.36s cubic-bezier(0.34, 1.45, 0.64, 1);
+    }
+
+    /* Яндекс Музыка: два раздела + компактная плашка трека */
+    .auto-stack { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
+    .auto-card { flex: 1 1 auto; min-height: 0; }
+    .auto-columns { display: grid; grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr); gap: 18px; height: 100%; }
+    .auto-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .auto-col h2 { margin-bottom: 2px; }
+    .auto-col .field { margin: 0; }
+    .auto-sep { width: 1px; background: var(--border); }
+    .now-card { flex: 0 0 auto; gap: 10px; }
+    .now-body { display: flex; flex-direction: column; gap: 8px; }
+    .account-action { margin-left: auto; align-self: center; }
+
+    /* Ручной RPC: форма + превью под ней */
+    .manual-stack { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
+    .manual-card { flex: 1 1 auto; min-height: 0; }
+    .manual-card .field { margin-bottom: 8px; }
+    .manual-head .spacer { flex: 1 1 auto; }
+    .manual-preview-card { flex: 0 0 auto; gap: 8px; }
+    .manual-preview-card .card-head { margin-bottom: 0; }
+
+    .activity-compact { padding: 10px 12px; gap: 8px; }
+    .activity-compact .activity-main { align-items: center; gap: 10px; }
+    .activity-compact .a-icon { width: 44px; height: 44px; }
+    .activity-compact .a-icon img, .activity-compact .a-placeholder { border-radius: 7px; }
+    .activity-compact .a-title { font-size: 13.5px; }
+    .activity-compact .a-sub { font-size: 11.5px; }
+    .activity-compact .a-timer { margin-top: 3px; font-size: 11px; }
+    .activity-compact .a-wave { margin-left: 4px; }
+    .activity-compact .soundwave { width: 64px; height: 30px; }
+    .activity-compact .a-btns { margin: 0; padding: 0; flex-direction: row; }
+    .activity-compact .a-btn { padding: 5px 10px; font-size: 11.5px; }
+
+    .preset-save-row { display: flex; gap: 8px; }
+    .preset-save-row input { flex: 1 1 auto; min-width: 0; }
+    .preset-save-row .btn { flex: 0 0 auto; }
+
+    @keyframes sectionIn {
+      from { opacity: 0; transform: translateY(7px); }
+      to { opacity: 1; transform: none; }
+    }
+    .section.active { animation: sectionIn 0.26s var(--ease); }
+    @keyframes itemIn {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: none; }
+    }
+    .preset-item { animation: itemIn 0.24s var(--ease) both; animation-delay: calc(var(--i, 0) * 25ms); }
+    .btn { transition: background 0.16s var(--ease), border-color 0.16s var(--ease), color 0.16s var(--ease), transform 0.12s var(--ease); }
+    .btn:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
+    .card { transition: border-color 0.2s var(--ease); }
   </style>
 </head>
 <body>
@@ -775,13 +862,14 @@
   <header class="app-header">
     <div class="header-inner">
       <div class="header-top">
-        <h1>Universal <span class="brand">Discord RPC</span></h1>
+        <h1>YanMus<span class="brand">DcRPC</span></h1>
         <div class="status-pill" id="status-pill">
           <span class="dot"></span>
           <span id="status-text" data-i18n="status.disconnected">Discord не запущен</span>
         </div>
       </div>
       <nav class="tabs" role="tablist" aria-label="Разделы">
+        <span class="tab-pill" aria-hidden="true"></span>
         <button class="tab" id="tab-trigger-auto" role="tab" data-tab="auto" aria-selected="true" aria-controls="tab-auto" data-i18n="nav.auto">Яндекс Музыка</button>
         <button class="tab" id="tab-trigger-manual" role="tab" data-tab="manual" aria-selected="false" aria-controls="tab-manual" data-i18n="nav.manual">Ручной RPC</button>
         <button class="tab" id="tab-trigger-logs" role="tab" data-tab="logs" aria-selected="false" aria-controls="tab-logs" data-i18n="nav.logs">Логи</button>
@@ -793,72 +881,86 @@
   <main class="content" id="main" tabindex="-1" role="main">
     <!-- ============ Яндекс Музыка ============ -->
     <section class="section active" id="tab-auto" role="tabpanel" aria-labelledby="tab-trigger-auto">
-      <div class="auto-grid">
-        <div class="card">
-          <h2 data-i18n="auto.cardTitle">Подключение</h2>
+      <div class="auto-stack">
+        <div class="card auto-card">
+          <div class="auto-columns">
+            <section class="auto-col">
+              <h2 data-i18n="auto.cardTitle">Подключение</h2>
 
-          <div class="field">
-            <label for="auto-session" data-i18n="auto.session">Медиа-сессия</label>
-            <select id="auto-session"></select>
-            <div class="field-hint" data-i18n="auto.sessionHint">Сессия медиаплеера, за которой следит приложение</div>
-          </div>
+              <div class="field">
+                <label for="auto-session" data-i18n="auto.session">Медиа-сессия</label>
+                <select id="auto-session"></select>
+                <div class="field-hint" data-i18n="auto.sessionHint">Сессия медиаплеера, за которой следит приложение</div>
+              </div>
 
-          <div class="field">
-            <label for="auto-button-mode" data-i18n="auto.buttonMode">Кнопки в активности</label>
-            <select id="auto-button-mode">
-              <option value="both" data-i18n="auto.btnBoth">Веб и приложение</option>
-              <option value="web" data-i18n="auto.btnWeb">Только веб</option>
-              <option value="app" data-i18n="auto.btnApp">Только приложение</option>
-              <option value="none" data-i18n="auto.btnNone">Без кнопок</option>
-            </select>
-          </div>
+              <div class="field">
+                <label for="auto-button-mode" data-i18n="auto.buttonMode">Кнопки в активности</label>
+                <select id="auto-button-mode">
+                  <option value="both" data-i18n="auto.btnBoth">Веб и приложение</option>
+                  <option value="web" data-i18n="auto.btnWeb">Только веб</option>
+                  <option value="app" data-i18n="auto.btnApp">Только приложение</option>
+                  <option value="none" data-i18n="auto.btnNone">Без кнопок</option>
+                </select>
+              </div>
 
-          <div class="status-line">
-            <span class="dot" id="auto-dot"></span>
-            <span id="auto-status-hint" data-i18n="auto.stoppedHint">Отслеживание выключено</span>
-          </div>
+              <div class="status-line">
+                <span class="dot" id="auto-dot"></span>
+                <span id="auto-status-hint" data-i18n="auto.stoppedHint">Отслеживание выключено</span>
+              </div>
 
-          <div class="btn-row" style="margin-top: 10px;">
-            <button class="btn primary" id="auto-start" data-i18n="auto.startBtn">Включить</button>
-            <button class="btn secondary" id="auto-refresh-sessions" data-i18n="auto.refreshSessions">Обновить сессии</button>
-          </div>
+              <div class="btn-row" style="margin-top: auto;">
+                <button class="btn primary" id="auto-start" data-i18n="auto.startBtn">Включить</button>
+                <button class="btn secondary" id="auto-refresh-sessions" data-i18n="auto.refreshSessions">Обновить сессии</button>
+              </div>
+            </section>
 
-          <div class="divider"></div>
+            <div class="auto-sep" aria-hidden="true"></div>
 
-          <h2 data-i18n="auto.oauth">Аккаунт Яндекс Музыки</h2>
-          <div class="btn-row" style="margin-top: 10px;">
-            <button class="btn secondary" id="ya-login" data-i18n="auto.login">Войти</button>
-            <button class="btn ghost small" id="ya-clear" data-i18n="auto.clearToken">Выйти</button>
+            <section class="auto-col">
+              <h2 data-i18n="auto.oauth">Аккаунт Яндекс Музыки</h2>
+
+              <div class="account-card is-empty" id="ya-account">
+                <div class="account-avatar" id="ya-account-avatar"></div>
+                <div class="account-body">
+                  <div class="account-name" id="ya-account-name">—</div>
+                  <div class="account-sub" id="ya-account-login" data-i18n="ya.login">Войдите в аккаунт</div>
+                </div>
+                <div class="account-action">
+                  <button class="btn secondary small" id="ya-login" data-i18n="auto.login">Войти</button>
+                  <button class="btn ghost small" id="ya-clear" data-i18n="auto.clearToken">Выйти</button>
+                </div>
+              </div>
+
+              <p class="hint" data-i18n="auto.oauthHint">Нужен для обложек и точных названий треков, а также для Яндекса вне РФ или без VPN. Вход проходит в браузере, токен хранится в зашифрованном виде.</p>
+            </section>
           </div>
-          <div class="account-card is-empty" id="ya-account">
-            <div class="account-avatar" id="ya-account-avatar"></div>
-            <div class="account-body">
-              <div class="account-name" id="ya-account-name">—</div>
-              <div class="account-sub" id="ya-account-login" data-i18n="ya.login">Войдите в аккаунт</div>
-            </div>
-          </div>
-          <p class="hint" style="margin-top: 10px;" data-i18n="auto.oauthHint">Нужен для загрузки обложек и точных названий треков. Без входа активность работает по данным медиа-сессии.</p>
         </div>
 
-        <div class="card">
-          <h2 data-i18n="auto.nowPlaying">Сейчас играет</h2>
-          <div class="empty-state" id="auto-empty">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 18V6l10-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg>
-            <span data-i18n="auto.empty">Трек не обнаружен. Включите музыку в Яндекс Музыке.</span>
+        <div class="card now-card">
+          <div class="card-head">
+            <h2 data-i18n="auto.nowPlaying">Сейчас играет</h2>
+            <button class="btn danger small" id="auto-clear" data-i18n="auto.clearActivity">Очистить активность</button>
           </div>
-          <div class="activity activity-lg" id="auto-preview" style="display: none;"></div>
-          <button class="btn danger full" id="auto-clear" style="margin-top: 12px;" data-i18n="auto.clearActivity">Очистить активность</button>
+          <div class="now-body">
+            <div class="empty-state" id="auto-empty">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 18V6l10-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg>
+              <span data-i18n="auto.empty">Трек не обнаружен. Включите музыку в Яндекс Музыке.</span>
+            </div>
+            <div class="activity activity-compact" id="auto-preview" style="display: none;"></div>
+          </div>
         </div>
       </div>
     </section>
 
     <!-- ============ Ручной RPC ============ -->
     <section class="section" id="tab-manual" role="tabpanel" aria-labelledby="tab-trigger-manual">
-      <div class="manual-layout">
+      <div class="manual-stack">
         <div class="card manual-card">
           <div class="manual-head">
             <h2 data-i18n="manual.cardTitle">Своя активность</h2>
             <span class="badge" id="manual-status" data-i18n="manual.statusOff">Выключено</span>
+            <span class="spacer"></span>
+            <button class="btn secondary small" id="preset-open" data-i18n="manualPresets.open">Пресеты</button>
           </div>
 
           <div class="seg" role="tablist" aria-label="Параметры активности">
@@ -986,23 +1088,11 @@
           </div>
         </div>
 
-        <div class="manual-side">
-          <div class="card side-preview">
+        <div class="card manual-preview-card">
+          <div class="card-head">
             <h2 data-i18n="manual.preview">Предпросмотр</h2>
-            <div class="activity" id="manual-preview"></div>
           </div>
-
-          <div class="card side-presets">
-            <div class="row-between" style="margin-bottom: 10px;">
-              <h2 data-i18n="manualPresets.cardTitle">Пресеты</h2>
-              <button class="btn secondary small" id="preset-open" data-i18n="manualPresets.open">Открыть</button>
-            </div>
-            <div class="field" style="margin-bottom: 8px;">
-              <input type="text" id="preset-name" maxlength="40" placeholder="Название пресета" data-i18n-placeholder="manualPresets.namePh" />
-            </div>
-            <button class="btn primary full" id="preset-save" data-i18n="manualPresets.saveBtn">Сохранить пресет</button>
-            <div class="field-hint" style="margin-top: 6px;" data-i18n="manualPresets.limitHint">До 10 пресетов, сохраняется текущее содержимое формы.</div>
-          </div>
+          <div class="activity activity-compact" id="manual-preview"></div>
         </div>
       </div>
     </section>
@@ -1096,6 +1186,12 @@
       <div class="preset-list" id="preset-list"></div>
     </div>
     <div class="drawer-foot">
+      <div class="preset-save-row">
+        <input type="text" id="preset-name" maxlength="40" placeholder="Название пресета" data-i18n-placeholder="manualPresets.namePh" />
+        <button class="btn primary" id="preset-save" data-i18n="manualPresets.saveBtn">Сохранить</button>
+      </div>
+      <p class="hint" data-i18n="manualPresets.limitHint">До 10 пресетов, сохраняется текущее содержимое формы.</p>
+      <div class="divider"></div>
       <div class="field" style="margin: 0;">
         <label for="preset-import-code" data-i18n="manualPresets.importLabel">Код пресета</label>
         <input type="text" id="preset-import-code" placeholder="Вставьте код" data-i18n-placeholder="manualPresets.importPh" autocomplete="off" />

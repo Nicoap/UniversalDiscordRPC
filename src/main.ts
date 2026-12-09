@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, safeStorage, Notification, type NativeImage } from 'electron';
+import { app, BrowserWindow, Tray, Menu, nativeImage, nativeTheme, ipcMain, shell, safeStorage, Notification, type NativeImage } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import path from 'path';
 import fs from 'fs';
@@ -45,7 +45,7 @@ import { MANUAL_DISCORD_APP_ID } from './secrets';
 app.setPath('userData', path.join(app.getPath('appData'), 'yanmusdcrpc'));
 
 // ─────────────────────────────────────────────────────────────────────────
-// Universal Discord RPC — main process
+// YanMusDcRPC — main process
 // Порт WinYandexMusicRPC (FozerG) на Electron/TypeScript.
 //   - Два независимых RPC: Яндекс Музыка и ручная активность; Discord допускает
 //     две активности с разных App ID одновременно.
@@ -572,6 +572,9 @@ export class AppController {
     this.pollInFlight = true;
     try {
       await this.pollPlayback();
+      // Дешёвая самокоррекция статуса в шапке: даже если событие смены соединения
+      // потерялось, UI не залипнет в «Discord не запущен».
+      this.pushStatus();
     } catch (err) {
       this.logger.error(`Auto poll failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -1038,8 +1041,11 @@ export class AppController {
       if (!this.autoRunning) {
         this.startAutoController();
       } else if (autoIdNow !== autoIdPrev) {
-        await this.stopAutoController();
-        this.startAutoController();
+        // Client ID меняется с языком: RpcManager сам переподключится, поллинг и
+        // последняя активность при этом сохраняются (без полного stop/start).
+        this.autoRpc.start(autoIdNow);
+        this.lastSentAutoPresenceKey = null;
+        this.scheduleAutoPoll(0);
       }
     } else if (this.autoRunning) {
       await this.stopAutoController();
@@ -1122,7 +1128,7 @@ export class AppController {
       height: 760,
       minWidth: 880,
       minHeight: 620,
-      title: 'Universal Discord RPC',
+      title: 'YanMusDcRPC',
       icon: appIcon.isEmpty() ? undefined : appIcon,
       backgroundColor: '#241D36',
       show: false,
@@ -1151,7 +1157,7 @@ export class AppController {
           this.settings.trayHintShown = true;
           this.saveSettings();
           try {
-            new Notification({ title: 'Universal Discord RPC', body: this.trayStrings().minimizedHint }).show();
+            new Notification({ title: 'YanMusDcRPC', body: this.trayStrings().minimizedHint }).show();
           } catch {
             // Notification недоступен на некоторых системах — не критично, окно всё равно свернётся.
           }
@@ -1169,7 +1175,7 @@ export class AppController {
 
   private createTray(): void {
     this.tray = new Tray(this.createTrayIcon());
-    this.tray.setToolTip('Universal Discord RPC');
+    this.tray.setToolTip('YanMusDcRPC');
     this.refreshTrayMenu();
     this.tray.on('click', () => this.showWindow());
     this.tray.on('double-click', () => this.showWindow());
@@ -1258,7 +1264,7 @@ export class AppController {
     const statusLabel = this.settings.autoEnabled
       ? (this.currentLabel ?? t.noTrack)
       : (this.settings.manualEnabled ? t.manualRpc : t.noTrack);
-    this.tray.setToolTip(statusLabel === t.noTrack ? 'Universal Discord RPC' : `Universal Discord RPC — ${statusLabel}`);
+    this.tray.setToolTip(statusLabel === t.noTrack ? 'YanMusDcRPC' : `YanMusDcRPC — ${statusLabel}`);
     this.tray.setContextMenu(Menu.buildFromTemplate([
       { label: truncateString(statusLabel, 60), enabled: false },
       { type: 'separator' },
@@ -1487,12 +1493,14 @@ export class AppController {
 
   // ── Старт приложения ──────────────────────────────────────────────────────
   run(): void {
+    nativeTheme.themeSource = 'dark';
+    Menu.setApplicationMenu(null);
     const migrated = this.loadSettings();
     // Материализуем settings.json при первом запуске (удобно для проверки/отладки)
     // и перезаписываем после миграции легаси-полей старой схемы.
     if (!fs.existsSync(this.settingsPath) || migrated) this.saveSettings();
     this.logger.configure(this.settings.logLevel || 'info', path.join(app.getPath('userData'), 'rpc.log'));
-    this.logger.info('Universal Discord RPC started');
+    this.logger.info('YanMusDcRPC started');
     this.registerIpc();
     this.createWindow();
     if (this.settings.autoStart) {
