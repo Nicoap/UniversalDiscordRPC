@@ -156,10 +156,11 @@ const I18N_RU = {
     importPh: 'Вставьте код',
     importBtn: 'Импортировать',
     shareHint: 'Кнопка «Поделиться» копирует код пресета в буфер обмена.',
-    limitHint: 'До 10 пресетов. Пресет с тем же названием будет перезаписан.',
+    limitHint: 'Название можно не указывать — подставится название приложения. Пресет с тем же именем перезаписывается.',
     searchPh: 'Поиск по названию',
     update: 'Перезаписать',
     emptySearch: 'Ничего не найдено',
+    defaultName: 'Пресет',
   },
   logs: { cardTitle: 'Журнал', open: 'Открыть файл', clear: 'Очистить вид', empty: 'Журнал пуст', loading: 'Загрузка…' },
   settings: {
@@ -186,8 +187,7 @@ const I18N_RU = {
     presetSaved: 'Пресет сохранён',
     presetUpdated: 'Пресет обновлён',
     presetDeleted: 'Пресет удалён',
-    presetApplied: 'Пресет применён',    presetLimit: 'Достигнут лимит пресетов',
-    presetNameRequired: 'Введите название пресета',
+    presetApplied: 'Пресет применён',
     presetImported: 'Пресет импортирован',
     presetImportEmpty: 'Введите код пресета',
     presetImportError: 'Некорректный код пресета',
@@ -329,10 +329,11 @@ const I18N_EN = {
     importPh: 'Paste a code',
     importBtn: 'Import',
     shareHint: 'The “Share” button copies the preset code to the clipboard.',
-    limitHint: 'Up to 10 presets. A preset with the same name is overwritten.',
+    limitHint: 'The name is optional — the application name is used. A preset with the same name is overwritten.',
     searchPh: 'Search by name',
     update: 'Overwrite',
     emptySearch: 'Nothing found',
+    defaultName: 'Preset',
   },
   logs: { cardTitle: 'Log', open: 'Open file', clear: 'Clear view', empty: 'Log is empty', loading: 'Loading…' },
   settings: {
@@ -360,8 +361,6 @@ const I18N_EN = {
     presetUpdated: 'Preset updated',
     presetDeleted: 'Preset deleted',
     presetApplied: 'Preset applied',
-    presetLimit: 'Preset limit reached',
-    presetNameRequired: 'Enter a preset name',
     presetImported: 'Preset imported',
     presetImportEmpty: 'Enter a preset code',
     presetImportError: 'Invalid preset code',
@@ -855,7 +854,6 @@ setupAppSearch();
 // ── Пресеты ────────────────────────────────────────────────────────────
 let manualPresets = [];
 let activePresetName = null;
-const MANUAL_PRESET_MAX = 10;
 
 const manualAppInfoCache = new Map();
 
@@ -1065,10 +1063,20 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && drawerOpen) setDrawer(false);
 });
 
+// Если имя не введено — подставляем название приложения из формы (или из Discord-каталога).
+function defaultPresetName(snapshot) {
+  const manual = $('man-app-name').value.trim();
+  if (manual) return manual;
+  const info = peekManualAppInfo(snapshot && snapshot.manualAppId);
+  if (info && info.name) return info.name;
+  const details = ((snapshot && snapshot.manualDetails) || '').trim();
+  return details || t('manualPresets.defaultName');
+}
+
 $('preset-save').addEventListener('click', async () => {
-  const name = $('preset-name').value.trim();
-  if (!name) { toast(t('toast.presetNameRequired'), true); return; }
   const snapshot = collectManualSnapshot();
+  const typedName = $('preset-name').value.trim();
+  const name = (typedName || defaultPresetName(snapshot)).slice(0, 40);
   const existing = manualPresets.findIndex((p) => (p.name || '').toLowerCase() === name.toLowerCase());
   if (existing >= 0) {
     manualPresets[existing] = { name: manualPresets[existing].name || name, snapshot };
@@ -1078,7 +1086,6 @@ $('preset-save').addEventListener('click', async () => {
     toast(t('toast.presetUpdated'));
     return;
   }
-  if (manualPresets.length >= MANUAL_PRESET_MAX) { toast(t('toast.presetLimit'), true); return; }
   manualPresets.push({ name, snapshot });
   await api.settings.save({ manualPresets });
   activePresetName = name;
@@ -1095,11 +1102,11 @@ $('preset-import-btn').addEventListener('click', async () => {
   if (!code) { toast(t('toast.presetImportEmpty'), true); return; }
   const decoded = decodePreset(code);
   if (!decoded) { toast(t('toast.presetImportError'), true); return; }
-  if (manualPresets.length >= MANUAL_PRESET_MAX) { toast(t('toast.presetLimit'), true); return; }
   const existing = new Set(manualPresets.map((p) => p.name));
-  let finalName = decoded.name;
+  const baseName = (decoded.name || defaultPresetName(decoded.snapshot) || t('manualPresets.defaultName')).slice(0, 40);
+  let finalName = baseName;
   let n = 2;
-  while (existing.has(finalName)) finalName = decoded.name + ' (' + n++ + ')';
+  while (existing.has(finalName)) finalName = baseName + ' (' + n++ + ')';
   manualPresets.push({ name: finalName, snapshot: decoded.snapshot });
   await api.settings.save({ manualPresets });
   $('preset-import-code').value = '';
